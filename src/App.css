@@ -1,0 +1,2910 @@
+import React, { useState, useEffect, useRef, useCallback } from "react";
+import {
+  LayoutGrid, GlassWater, Anchor, LogOut,
+  CreditCard, Banknote, Waves, Settings,
+  PlusCircle, Trash2, Users, Clock,
+  ClipboardList, Sparkles, Trophy, Zap, CheckCircle2, XCircle,
+  Edit, Save, X, UserPlus, Package, Eye, EyeOff,
+  AlertTriangle, Activity, BarChart3, Printer, PieChart as PieChartIcon, TrendingUp
+} from "lucide-react";
+import { supabase } from "./supabaseClient";
+import {
+  LineChart, Line, BarChart, Bar,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend,
+  ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area
+} from 'recharts';
+
+// ============= CUSTOM HOOKS =============
+
+function useDeviceDetect() {
+  const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    if (window.matchMedia) {
+      setIsTouchDevice(window.matchMedia("(pointer:coarse)").matches);
+    }
+    const checkMobile = () => setIsMobile(window.innerWidth <= 768);
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
+
+  return { isTouchDevice, isMobile };
+}
+
+function useSwipeGesture(onSwipe) {
+  const [touchStart, setTouchStart] = useState(null);
+  const [touchEnd, setTouchEnd] = useState(null);
+  const minSwipeDistance = 50;
+
+  const handleTouchStart = useCallback((e) => {
+    setTouchEnd(null);
+    setTouchStart(e.targetTouches[0].clientX);
+  }, []);
+
+  const handleTouchMove = useCallback((e) => {
+    setTouchEnd(e.targetTouches[0].clientX);
+  }, []);
+
+  const handleTouchEnd = useCallback(() => {
+    if (!touchStart || !touchEnd) return;
+    const distance = touchStart - touchEnd;
+    const isLeftSwipe = distance > minSwipeDistance;
+    const isRightSwipe = distance < -minSwipeDistance;
+    if (isLeftSwipe || isRightSwipe) {
+      onSwipe(isLeftSwipe ? 'left' : 'right', distance);
+    }
+  }, [touchStart, touchEnd, onSwipe, minSwipeDistance]);
+
+  return {
+    onTouchStart: handleTouchStart,
+    onTouchMove: handleTouchMove,
+    onTouchEnd: handleTouchEnd
+  };
+}
+
+function usePointerDrag(onDrag) {
+  const [isDragging, setIsDragging] = useState(false);
+  const [startPos, setStartPos] = useState({ x: 0, y: 0 });
+  const elementRef = useRef(null);
+
+  const handlePointerDown = useCallback((e) => {
+    e.preventDefault();
+    setIsDragging(true);
+    setStartPos({ x: e.clientX, y: e.clientY });
+    if (elementRef.current) {
+      elementRef.current.setPointerCapture(e.pointerId);
+    }
+  }, []);
+
+  const handlePointerMove = useCallback((e) => {
+    if (!isDragging) return;
+    e.preventDefault();
+    const deltaX = e.clientX - startPos.x;
+    const deltaY = e.clientY - startPos.y;
+    onDrag({ deltaX, deltaY, x: e.clientX, y: e.clientY });
+  }, [isDragging, startPos, onDrag]);
+
+  const handlePointerUp = useCallback((e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (elementRef.current) {
+      elementRef.current.releasePointerCapture(e.pointerId);
+    }
+  }, []);
+
+  return {
+    ref: elementRef,
+    onPointerDown: handlePointerDown,
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerUp,
+    isDragging
+  };
+}
+
+function useLongPress(callback, duration = 500) {
+  const timeout = useRef(null);
+  const [isLongPressing, setIsLongPressing] = useState(false);
+
+  const start = useCallback((e) => {
+    e.preventDefault();
+    setIsLongPressing(false);
+    timeout.current = setTimeout(() => {
+      setIsLongPressing(true);
+      callback(e);
+    }, duration);
+  }, [callback, duration]);
+
+  const clear = useCallback(() => {
+    if (timeout.current) {
+      clearTimeout(timeout.current);
+      timeout.current = null;
+    }
+    setIsLongPressing(false);
+  }, []);
+
+  return {
+    onPointerDown: start,
+    onPointerUp: clear,
+    onPointerLeave: clear,
+    isLongPressing
+  };
+}
+
+function useDoubleTap(onDoubleTap, delay = 300) {
+  const [lastTap, setLastTap] = useState(0);
+
+  const handleTap = useCallback((e) => {
+    const now = Date.now();
+    const timeSinceLastTap = now - lastTap;
+    if (timeSinceLastTap < delay && timeSinceLastTap > 0) {
+      e.preventDefault();
+      onDoubleTap(e);
+      setLastTap(0);
+    } else {
+      setLastTap(now);
+    }
+  }, [lastTap, delay, onDoubleTap]);
+
+  return { onClick: handleTap };
+}
+
+// ============= CANLI STOK TAKİP WIDGET =============
+
+function LiveStockMonitor({ activeShift, inventory }) {
+  const [isMinimized, setIsMinimized] = useState(false);
+
+  if (!activeShift) return null;
+
+  const stockChanges = (activeShift?.startInventory || []).map(startItem => {
+    const currentItem = inventory.find(i => i.id === startItem.id);
+    const sold = startItem.stock - (currentItem?.stock || 0);
+    const percentageSold = startItem.stock > 0
+      ? Math.round((sold / startItem.stock) * 100)
+      : 0;
+
+    return {
+      ...startItem,
+      current: currentItem?.stock || 0,
+      sold: sold,
+      percentageSold: percentageSold,
+      revenue: sold * startItem.price,
+      status: currentItem?.stock === 0
+        ? 'empty'
+        : currentItem?.stock < 10
+          ? 'critical'
+          : sold > 0
+            ? 'selling'
+            : 'idle'
+    };
+  });
+
+  const topSelling = [...stockChanges]
+    .filter(i => i.sold > 0)
+    .sort((a, b) => b.sold - a.sold)
+    .slice(0, 3);
+
+  const criticalStock = stockChanges.filter(i => i.status === 'critical' || i.status === 'empty');
+  const totalRevenue = (stockChanges || []).reduce((sum, item) => sum + item.revenue, 0);
+
+  if (isMinimized) {
+    return (
+      <button
+        onClick={() => setIsMinimized(false)}
+        className="fixed bottom-8 right-8 z-30 bg-gradient-to-r from-purple-600 to-purple-500 text-white p-4 rounded-full shadow-2xl hover:scale-110 transition-all duration-300 animate-bounce">
+        <Activity size={24} />
+        {criticalStock.length > 0 && (
+          <span className="absolute -top-2 -right-2 bg-rose-500 text-white text-xs font-black w-6 h-6 rounded-full flex items-center justify-center animate-pulse">
+            {criticalStock.length}
+          </span>
+        )}
+      </button>
+    );
+  }
+
+  return (
+    <div className="fixed bottom-8 right-8 z-30 max-w-sm">
+      <div className="bg-white rounded-[2.5rem] shadow-2xl border-4 border-purple-100 overflow-hidden animate-slideUp">
+        <div className="bg-gradient-to-r from-purple-600 to-purple-500 p-6 text-white">
+          <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center gap-2">
+              <Activity size={20} className="animate-pulse" />
+              <span className="font-black text-sm uppercase">Canlı Takip</span>
+            </div>
+            <button
+              onClick={() => setIsMinimized(true)}
+              className="text-xs bg-white/20 px-3 py-1 rounded-full hover:bg-white/30 transition-colors">
+              Küçült
+            </button>
+          </div>
+          <div className="text-3xl font-black italic">
+            {totalRevenue.toFixed(0)} ₺
+          </div>
+          <div className="text-[10px] opacity-75">Vardiya Cirosu</div>
+        </div>
+
+        {criticalStock.length > 0 && (
+          <div className="p-4 bg-rose-50 border-b-2 border-rose-100">
+            <div className="flex items-center gap-2 mb-3">
+              <AlertTriangle size={16} className="text-rose-600 animate-bounce" />
+              <span className="text-xs font-black text-rose-600 uppercase">
+                ⚠️ {criticalStock.length} Ürün Kritik
+              </span>
+            </div>
+            <div className="space-y-2">
+              {criticalStock.slice(0, 3).map((item, idx) => (
+                <div key={idx} className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-700 truncate">{item.name}</span>
+                  <span className={`font-black px-2 py-1 rounded-full ${item.status === 'empty'
+                    ? 'bg-rose-200 text-rose-700'
+                    : 'bg-orange-200 text-orange-700'
+                    }`}>
+                    {item.current === 0 ? 'BİTTİ' : `${item.current} kaldı`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {topSelling.length > 0 && (
+          <div className="p-4">
+            <div className="flex items-center gap-2 mb-3">
+              <Trophy size={16} className="text-yellow-600" />
+              <span className="text-xs font-black text-slate-600 uppercase">
+                🔥 Çok Satanlar
+              </span>
+            </div>
+            <div className="space-y-3">
+              {topSelling.map((item, idx) => (
+                <div key={idx}>
+                  <div className="flex items-center justify-between mb-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg font-black text-slate-300">
+                        #{idx + 1}
+                      </span>
+                      <span className="font-bold text-xs text-slate-700 truncate">
+                        {item.name}
+                      </span>
+                    </div>
+                    <span className="text-emerald-600 font-black text-sm">
+                      {item.sold} adet
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-500 ${idx === 0
+                          ? 'bg-gradient-to-r from-yellow-400 to-orange-500'
+                          : idx === 1
+                            ? 'bg-gradient-to-r from-cyan-400 to-blue-500'
+                            : 'bg-gradient-to-r from-emerald-400 to-green-500'
+                          }`}
+                        style={{ width: `${item.percentageSold}%` }}
+                      />
+                    </div>
+                    <span className="text-[10px] font-bold text-slate-400 min-w-[35px]">
+                      {item.percentageSold}%
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between items-center mt-1">
+                    <span className="text-[10px] text-slate-400">
+                      Kalan: {item.current}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-600">
+                      +{item.revenue.toFixed(0)} ₺
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {topSelling.length === 0 && criticalStock.length === 0 && (
+          <div className="p-8 text-center">
+            <BarChart3 size={32} className="mx-auto text-slate-200 mb-2" />
+            <p className="text-xs text-slate-300 font-bold">
+              Henüz satış yok
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============= SIDEBAR STOK ÖZETİ =============
+
+function StockSummaryWidget({ activeShift, inventory }) {
+  if (!activeShift) return null;
+
+  const lowStockCount = inventory.filter(i => i.stock > 0 && i.stock < 10).length;
+  const outOfStockCount = inventory.filter(i => i.stock === 0).length;
+  const totalItems = inventory.length;
+
+  return (
+    <div className="p-6 bg-slate-800/50 rounded-[2rem] backdrop-blur mb-4">
+      <div className="flex items-center gap-2 mb-4">
+        <Package className="text-cyan-400" size={20} />
+        <span className="text-[10px] uppercase font-black text-slate-400">
+          Stok Durumu
+        </span>
+      </div>
+
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <div className="w-2 h-2 bg-emerald-500 rounded-full"></div>
+            <span className="text-xs text-slate-400">Normal</span>
+          </div>
+          <span className="text-lg font-black text-emerald-400">
+            {totalItems - lowStockCount - outOfStockCount}
+          </span>
+        </div>
+
+        {lowStockCount > 0 && (
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse"></div>
+              <span className="text-xs text-slate-400">Azalıyor</span>
+            </div>
+            <span className="text-lg font-black text-orange-400">
+              {lowStockCount}
+            </span>
+          </div>
+        )}
+
+        {outOfStockCount > 0 && (
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 bg-rose-500 rounded-full animate-pulse"></div>
+              <span className="text-xs text-slate-400">Tükendi</span>
+            </div>
+            <span className="text-lg font-black text-rose-400 animate-bounce">
+              {outOfStockCount}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {(lowStockCount > 0 || outOfStockCount > 0) && (
+        <div className="mt-4 pt-4 border-t border-slate-700">
+          <p className="text-[10px] text-yellow-400 font-bold text-center animate-pulse">
+            ⚠️ Stok kontrolü yapın!
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============= NEWLAND SP630PRO ECR CİHAZ ENTEGRASYONU =============
+
+/**
+ * Newland SP630PRO ECR Cihazına ödeme bilgilerini gönderir
+ * @param {number} amount - Ödeme tutarı
+ * @param {string} paymentType - Ödeme türü ('nakit' veya 'kart')
+ * @param {object} orderDetails - Sipariş detayları
+ */
+const sendPaymentToECR = async (amount, paymentType, orderDetails = {}) => {
+  try {
+    const ecrIP = import.meta.env.VITE_ECR_IP;
+    const ecrEnabled = import.meta.env.VITE_ECR_ENABLED === 'true';
+
+    if (!ecrEnabled || !ecrIP) {
+      console.warn('ECR cihazı devre dışı veya yapılandırılmadı');
+      return { success: false, message: 'ECR cihazı yapılandırılmadı' };
+    }
+
+    // SP630PRO PAYGO formatında ödeme isteği
+    const paymentPayload = {
+      transactionType: 'SALE', // Satış işlemi
+      amount: Math.round(amount * 100), // Tutarı cent cinsine dönüştür
+      amountCurrency: 'TRY',
+      paymentMethod: paymentType.toUpperCase() === 'NAKIT' ? 'CASH' : 'CARD',
+      orderId: orderDetails.orderId || `ORDER_${Date.now()}`,
+      terminalId: 'POS001',
+      merchantId: 'MEDOS',
+      orderDescription: orderDetails.description || 'Masa Hesabı',
+      timeout: 60,
+      // Adisyon detayları
+      lineItems: (orderDetails.items || []).map(item => ({
+        description: item.name,
+        quantity: item.qty || 1,
+        unitPrice: Math.round(item.price * 100),
+        totalPrice: Math.round(item.price * item.qty * 100),
+        departmentCode: item.departmentCode || '01', // Varsayılan departman
+        taxCode: item.taxCode || '01' // Varsayılan KDV oranı
+      }))
+    };
+
+    // ECR cihazına istek gönder
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    
+    let response;
+    try {
+      response = await fetch(`${ecrIP}/api/payment`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify(paymentPayload),
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!response.ok) {
+      throw new Error(`ECR yanıt kodu: ${response.status}`);
+    }
+
+    const result = await response.json();
+
+    return {
+      success: result.status === 'SUCCESS' || result.approved === true,
+      message: result.message || 'İşlem Başarılı',
+      transactionId: result.transactionId,
+      receiptNumber: result.receiptNumber,
+      response: result
+    };
+  } catch (error) {
+    console.error('ECR ödeme hatası:', error);
+    let errorMsg = 'Cihazla iletişim kurulamadı';
+    
+    if (error.name === 'AbortError') {
+      errorMsg = 'ECR cihazı timeout (15s)';
+    } else if (error.message.includes('Failed to fetch')) {
+      errorMsg = 'ECR IP adresi yanlış veya cihaz offline';
+    } else if (error.message.includes('CORS')) {
+      errorMsg = 'CORS hatası - cihaz konfigürasyonu kontrol edin';
+    }
+    
+    return {
+      success: false,
+      message: errorMsg,
+      error: error
+    };
+  }
+};
+
+/**
+ * ECR Cihazından Z-Raporu alır
+ */
+const getECRZReport = async () => {
+  try {
+    const ecrIP = import.meta.env.VITE_ECR_IP;
+    const ecrEnabled = import.meta.env.VITE_ECR_ENABLED === 'true';
+
+    if (!ecrEnabled || !ecrIP) {
+      return { success: false, message: 'ECR cihazı yapılandırılmadı' };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    
+    let response;
+    try {
+      response = await fetch(`${ecrIP}/api/zreport`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!response.ok) {
+      throw new Error(`ECR Z-Raporu hatası: ${response.status}`);
+    }
+
+    const result = await response.json();
+    return {
+      success: true,
+      data: result,
+      message: 'Z-Raporu alındı'
+    };
+  } catch (error) {
+    console.error('Z-Raporu hatası:', error);
+    let errorMsg = 'Z-Raporu alınamadı';
+    if (error.name === 'AbortError') {
+      errorMsg = 'Z-Raporu timeout';
+    } else if (error.message.includes('Failed to fetch')) {
+      errorMsg = 'Cihaza bağlanılamadı';
+    }
+    return {
+      success: false,
+      message: errorMsg
+    };
+  }
+};
+
+/**
+ * ECR Cihazının bağlantı durumunu kontrol eder
+ */
+const checkECRConnection = async () => {
+  try {
+    const ecrIP = import.meta.env.VITE_ECR_IP;
+    const ecrEnabled = import.meta.env.VITE_ECR_ENABLED === 'true';
+
+    if (!ecrEnabled || !ecrIP) {
+      return { connected: false, status: 'Devre Dışı' };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    
+    let response;
+    try {
+      response = await fetch(`${ecrIP}/api/status`, {
+        method: 'GET',
+        headers: {
+          'Accept': 'application/json'
+        },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (response.ok) {
+      const data = await response.json();
+      return {
+        connected: true,
+        status: 'Bağlı',
+        deviceInfo: data,
+        lastCheck: new Date().toLocaleTimeString('tr-TR')
+      };
+    }
+    return { connected: false, status: 'Cihaz Yanıt Vermedi' };
+  } catch (error) {
+    return { connected: false, status: 'Bağlantı Hatası', error: error.message };
+  }
+};
+
+/**
+ * Adisyon kalemlerini ECR formatına dönüştürür
+ */
+const mapOrdersToECRFormat = (orders, inventory) => {
+  const departmentMap = {
+    'bar': '01',
+    'cafe': '02',
+    'kitchen': '02'
+  };
+
+  const kdvMap = {
+    'bar': '01', // 8% KDV
+    'cafe': '02'  // 8% KDV
+  };
+
+  return orders.map(order => {
+    const inventoryItem = inventory.find(i => i.name === order.item_name);
+    return {
+      name: order.item_name,
+      qty: order.qty || 1,
+      price: order.price,
+      departmentCode: departmentMap[inventoryItem?.category] || '01',
+      taxCode: kdvMap[inventoryItem?.category] || '01'
+    };
+  });
+};
+
+// ============= HELPER FUNCTIONS =============
+
+const aggregateOrders = (orders) => {
+  const map = new Map();
+  // Sort orders by date descending first so the first order in the list is the latest
+  const sortedOrders = [...orders].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+  sortedOrders.forEach(o => {
+    if (!map.has(o.item_name)) {
+      map.set(o.item_name, {
+        ...o,
+        qty: o.qty, // Initialize with this order's qty
+        totalPrice: o.price * o.qty,
+        orders: [o] // Keep track of individual orders
+      });
+    } else {
+      const existing = map.get(o.item_name);
+      existing.qty += o.qty;
+      existing.totalPrice += o.price * o.qty;
+      existing.orders.push(o);
+      // Keep the latest timestamp
+      if (new Date(o.created_at) > new Date(existing.created_at)) {
+        existing.created_at = o.created_at;
+        existing.status = o.status; // Latest order status
+      }
+    }
+  });
+  return Array.from(map.values());
+};
+
+// ============= PRINT RECEIPT COMPONENT =============
+
+function PrintReceipt({ table, orders, payments }) {
+  // Use the same filtering logic as the table view: orders after table.opened_at
+  const activeOrders = (orders || []).filter(o => {
+    if (o.table_id !== table.id) return false;
+    // Allow 1 second buffer like in the main view
+    return !table.opened_at || new Date(o.created_at) >= new Date(new Date(table.opened_at).getTime() - 1000);
+  });
+
+  const aggregatedOrders = aggregateOrders(activeOrders);
+
+  const now = new Date().toLocaleString('tr-TR');
+
+  return (
+    <div className="print-receipt">
+      <h1 style={{ fontWeight: 'bold', textAlign: 'center', marginBottom: '8px' }}>🏖️ Medos İskele Beach Pos</h1>
+      <p style={{ textAlign: 'center', fontSize: '10px', marginBottom: '4px' }}>{table.name}</p>
+      <p style={{ textAlign: 'center', fontSize: '10px', marginBottom: '12px' }}>{now}</p>
+
+      <hr style={{ border: 'none', borderTop: '1px dashed #000', margin: '8px 0' }} />
+
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
+        <thead>
+          <tr>
+            <th style={{ textAlign: 'left', paddingBottom: '4px' }}>Ürün</th>
+            <th style={{ textAlign: 'center', paddingBottom: '4px' }}>Ad.</th>
+            <th style={{ textAlign: 'right', paddingBottom: '4px' }}>Tutar</th>
+          </tr>
+        </thead>
+        <tbody>
+          {aggregatedOrders.map((order, i) => (
+            <tr key={i}>
+              <td style={{ padding: '2px 0' }}>{order.item_name}</td>
+              <td style={{ textAlign: 'center', padding: '2px 0' }}>{order.qty}</td>
+              <td style={{ textAlign: 'right', padding: '2px 0' }}>{(order.price * order.qty).toFixed(2)} ₺</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <hr style={{ border: 'none', borderTop: '1px dashed #000', margin: '8px 0' }} />
+
+      <div className="total-row" style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: '14px', marginTop: '8px' }}>
+        <span>TOPLAM:</span>
+        <span>{table.total.toFixed(2)} ₺</span>
+      </div>
+
+      <p style={{ textAlign: 'center', marginTop: '16px', fontSize: '10px' }}>
+        Bizi tercih ettiğiniz için teşekkürler!
+      </p>
+      <p style={{ textAlign: 'center', fontSize: '8px', marginTop: '4px', color: '#666' }}>
+        * Bu fiş bilgi amaçlıdır *
+      </p>
+    </div>
+  );
+}
+
+// ============= COMPONENTS =============
+
+function StaffCard({ user, onEdit, onDelete }) {
+  const [showPin, setShowPin] = useState(false);
+
+  return (
+    <div className="bg-white p-6 rounded-[2rem] shadow-lg hover:shadow-2xl transition-all duration-300 border-2 border-slate-100 hover:border-cyan-200 group">
+      <div className="flex items-start justify-between mb-4">
+        <div className="flex items-center gap-4">
+          <div className="w-16 h-16 bg-gradient-to-br from-cyan-500 to-blue-600 rounded-full flex items-center justify-center text-white font-black text-2xl">
+            {user.name ? user.name[0].toUpperCase() : 'U'}
+          </div>
+          <div>
+            <h3 className="font-black text-lg text-slate-900">{user.name || 'İsimsiz'}</h3>
+            <div className="flex items-center gap-2 mt-1">
+              <span className={`text-xs font-bold px-3 py-1 rounded-full ${user.role === 'admin'
+                ? 'bg-purple-100 text-purple-600'
+                : 'bg-emerald-100 text-emerald-600'
+                }`}>
+                {user.role === 'admin' ? '👑 Admin' : '👤 Personel'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            onClick={() => onEdit(user)}
+            className="p-2 bg-cyan-50 text-cyan-600 rounded-xl hover:bg-cyan-100 transition-colors">
+            <Edit size={18} />
+          </button>
+          <button
+            onClick={() => onDelete(user.id)}
+            className="p-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100 transition-colors">
+            <Trash2 size={18} />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2 mt-4 p-3 bg-slate-50 rounded-xl">
+        <span className="text-xs font-bold text-slate-500">PIN:</span>
+        <span className="text-lg font-black tracking-widest text-slate-900">
+          {showPin ? user.pin : '••••'}
+        </span>
+        <button
+          onClick={() => setShowPin(!showPin)}
+          className="ml-auto text-slate-400 hover:text-slate-600 transition-colors">
+          {showPin ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function InventoryCard({ item, onEdit, onDelete }) {
+  const stockStatus = item.stock === 0 ? 'empty' : item.stock < 10 ? 'low' : 'good';
+
+  return (
+    <div className="bg-white p-6 rounded-[2rem] shadow-lg hover:shadow-2xl transition-all duration-300 border-2 border-slate-100 hover:border-cyan-200 group">
+      <div className="flex items-start justify-between mb-4">
+        <div className="flex-1">
+          <div className="flex items-center gap-2 mb-2">
+            <h3 className="font-black text-lg text-slate-900">{item.name}</h3>
+            <span className={`text-xs font-bold px-3 py-1 rounded-full ${item.category === 'bar'
+              ? 'bg-blue-100 text-blue-600'
+              : 'bg-orange-100 text-orange-600'
+              }`}>
+              {item.category === 'bar' ? '🍹 Bar' : '🍽️ Mutfak'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-4 mt-3">
+            <div className="text-3xl font-black italic text-cyan-600">
+              {item.price} ₺
+            </div>
+            <div className={`px-4 py-2 rounded-xl font-black text-sm ${stockStatus === 'empty'
+              ? 'bg-rose-100 text-rose-600'
+              : stockStatus === 'low'
+                ? 'bg-orange-100 text-orange-600'
+                : 'bg-emerald-100 text-emerald-600'
+              }`}>
+              {stockStatus === 'empty' ? '❌ Stok Yok' : `📦 Stok: ${item.stock}`}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            onClick={() => onEdit(item)}
+            className="p-2 bg-cyan-50 text-cyan-600 rounded-xl hover:bg-cyan-100 transition-colors">
+            <Edit size={18} />
+          </button>
+          <button
+            onClick={() => onDelete(item.id)}
+            className="p-2 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-100 transition-colors">
+            <Trash2 size={18} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SwipeableTableCard({ table, onSelect, onDelete, isSelected, isAdmin, paymentNode }) {
+  const [offset, setOffset] = useState(0);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [duration, setDuration] = useState("");
+
+  useEffect(() => {
+    if (!table.opened_at) {
+      setDuration("");
+      return;
+    }
+
+    const updateDuration = () => {
+      const start = new Date(table.opened_at);
+      const now = new Date();
+      const diffMs = now - start;
+      const diffMins = Math.floor(diffMs / 60000);
+      const hrs = Math.floor(diffMins / 60)
+      const mins = diffMins % 60;
+      setDuration(hrs > 0 ? `${hrs}s ${mins}dk` : `${mins}dk`);
+    };
+
+    updateDuration();
+    const interval = setInterval(updateDuration, 60000);
+    return () => clearInterval(interval);
+  }, [table.opened_at]);
+
+  const swipeHandlers = useSwipeGesture((direction) => {
+    if (direction === 'left' && isAdmin && table.total === 0) {
+      setOffset(-80);
+      setIsDeleting(true);
+    } else if (direction === 'right') {
+      setOffset(0);
+      setIsDeleting(false);
+    }
+  });
+
+  const handleDelete = () => {
+    onDelete(table.id);
+    setOffset(0);
+    setIsDeleting(false);
+  };
+
+  return (
+    <div className={`relative group transition-all duration-500 ${isSelected ? 'col-span-2 row-span-2 z-20' : ''}`}>
+      {isDeleting && (
+        <div className="absolute inset-0 bg-rose-500 flex items-center justify-end pr-8 rounded-[3rem] z-0">
+          <button onClick={handleDelete} className="text-white">
+            <Trash2 size={32} />
+          </button>
+        </div>
+      )}
+
+      <div
+        {...swipeHandlers}
+        style={{ transform: `translateX(${offset}px)`, transition: 'transform 0.3s' }}
+        className="relative z-10 h-full"
+      >
+        <div
+          onClick={() => !isSelected && onSelect(table)}
+          className={`w-full h-full min-h-[12rem] rounded-[3rem] border-b-8 font-black transition-all duration-300 flex flex-col items-center justify-center gap-1 relative overflow-hidden
+          ${isSelected ? 'bg-white border-emerald-500 ring-4 ring-emerald-200 shadow-2xl cursor-default p-6' : 'cursor-pointer transform hover:scale-105 active:scale-95 shadow-lg hover:shadow-2xl'}
+          ${!isSelected && table.total > 0 ? 'bg-gradient-to-br from-orange-500 to-orange-600 border-orange-700 text-white animate-pulse-slow' : ''}
+          ${!isSelected && table.total === 0 ? 'bg-gradient-to-br from-cyan-500 to-cyan-600 border-cyan-700 text-white opacity-80' : ''}`}
+        >
+          {isSelected ? (
+            <div className="w-full h-full flex flex-col animate-fadeIn">
+              <div className="flex justify-between items-center mb-4">
+                <h3 className="text-xl font-black italic text-slate-800 uppercase">{table.name}</h3>
+                <button onClick={() => onSelect(null)} className="p-2 bg-slate-100 rounded-full text-slate-500 hover:bg-rose-100 hover:text-rose-500 transition-colors">
+                  <X size={20} />
+                </button>
+              </div>
+              {paymentNode}
+            </div>
+          ) : (
+            <>
+              <span className="text-[10px] uppercase opacity-60 tracking-widest">{table.name}</span>
+              <span className="text-3xl italic">{table.total} ₺</span>
+
+              {duration && (
+                <div className="flex items-center gap-1 text-[10px] bg-black/20 px-3 py-1 rounded-full mt-1">
+                  <Clock size={10} />
+                  {duration}
+                </div>
+              )}
+              {table.total > 0 && <div className="absolute top-4 right-4 w-3 h-3 bg-white rounded-full animate-ping"></div>}
+            </>
+          )}
+        </div>
+      </div>
+
+      {isAdmin && table.total === 0 && !isDeleting && !isSelected && (
+        <button
+          onClick={() => onDelete(table.id)}
+          className="absolute top-6 right-6 text-white/40 hover:text-white hover:scale-125 opacity-0 group-hover:opacity-100 transition-all duration-300">
+          <Trash2 size={22} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DraggableQuantityControl({ value, onChange, max, min = 1 }) {
+  const dragStartValue = useRef(value);
+
+  const dragHandlers = usePointerDrag(({ deltaX }) => {
+    const sensitivity = 5;
+    const change = Math.floor(deltaX / sensitivity);
+    const newValue = Math.max(min, Math.min(max, dragStartValue.current + change));
+    if (newValue !== value) {
+      onChange(newValue);
+    }
+  });
+
+  const handlePointerDown = (e) => {
+    dragStartValue.current = value;
+    dragHandlers.onPointerDown(e);
+  };
+
+  return (
+    <div className="select-none">
+      <div className="flex items-center justify-between mb-4 bg-gradient-to-r from-slate-100 to-cyan-50 p-8 rounded-[2rem] font-black text-6xl italic tracking-tighter border-4 border-cyan-100">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            if (value > min) onChange(value - 1);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="hover:text-cyan-600 hover:scale-125 transition-all duration-300 w-16 h-16 flex items-center justify-center active:scale-90 touch-none">
+          -
+        </button>
+
+        <div
+          {...dragHandlers}
+          onPointerDown={handlePointerDown}
+          className={`text-cyan-600 cursor-grab ${dragHandlers.isDragging ? 'cursor-grabbing scale-110' : ''} transition-transform touch-none`}
+        >
+          {value}
+        </div>
+
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            if (value < max) onChange(value + 1);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="hover:text-cyan-600 hover:scale-125 transition-all duration-300 w-16 h-16 flex items-center justify-center active:scale-90 touch-none">
+          +
+        </button>
+      </div>
+
+      <p className="text-center text-xs text-slate-400 font-bold">
+        👆 Kaydırarak ayarla veya ± butonlarını kullan
+      </p>
+    </div>
+  );
+}
+
+function LongPressMenuItem({ item, onSelect, onQuickAdd }) {
+  const longPressHandlers = useLongPress((e) => {
+    if (item.stock <= 0) return;
+    e.preventDefault();
+    if ('vibrate' in navigator) navigator.vibrate(100);
+    onQuickAdd(item);
+  }, 500);
+
+  const doubleTapHandlers = useDoubleTap((e) => {
+    if (item.stock <= 0) return;
+    if ('vibrate' in navigator) navigator.vibrate([30, 50]);
+    onQuickAdd(item);
+  });
+
+  const handleClick = useCallback((e) => {
+    if (longPressHandlers.isLongPressing) {
+      e.preventDefault();
+      return;
+    }
+    if (item.stock <= 0) return;
+    onSelect(item);
+  }, [item, onSelect, longPressHandlers.isLongPressing]);
+
+  return (
+    <button
+      {...longPressHandlers}
+      {...doubleTapHandlers}
+      onClick={handleClick}
+      disabled={item.stock <= 0}
+      className={`p-10 rounded-[3rem] shadow-lg hover:shadow-2xl transition-all duration-300 text-center flex flex-col items-center group transform hover:scale-105 hover:-translate-y-2 active:scale-95 select-none
+        ${item.stock <= 0 ? 'bg-white opacity-40 cursor-not-allowed grayscale'
+          : item.category === 'bar' ? 'bg-cyan-50' : 'bg-white'} 
+        `}
+    >
+      <span className={`text-3xl font-black italic mb-2 tracking-tighter transition-all duration-300 ${item.category === 'bar' ? 'text-orange-500' : 'text-slate-900 group-hover:text-transparent group-hover:bg-clip-text group-hover:bg-gradient-to-r group-hover:from-cyan-600 group-hover:to-blue-600'}`}>
+        {item.price} ₺
+      </span>
+      <span className={`text-[10px] font-black uppercase tracking-widest transition-colors ${item.category === 'bar' ? 'text-orange-600' : 'text-slate-400 group-hover:text-cyan-600'}`}>
+        {item.name}
+      </span>
+      <div className={`mt-6 text-[10px] font-black px-5 py-2 rounded-full tracking-widest transition-all duration-300
+        ${item.stock <= 0 ? 'bg-rose-100 text-rose-600 animate-pulse' : item.stock < 10 ? 'bg-orange-100 text-orange-600' : 'bg-emerald-100 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white'}`}>
+        {item.stock <= 0 ? 'TÜKENDİ' : `STOK: ${item.stock}`}
+      </div>
+      <p className="text-[8px] text-slate-300 mt-2 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+        Basılı tut: Hızlı ekle
+      </p>
+    </button>
+  );
+}
+
+function PullToRefresh({ onRefresh, children }) {
+  const [pullDistance, setPullDistance] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const startY = useRef(0);
+  const threshold = 80;
+
+  const handleTouchStart = (e) => {
+    if (window.scrollY === 0) {
+      startY.current = e.touches[0].clientY;
+    }
+  };
+
+  const handleTouchMove = (e) => {
+    if (window.scrollY === 0 && startY.current) {
+      const currentY = e.touches[0].clientY;
+      const distance = Math.max(0, currentY - startY.current);
+      setPullDistance(Math.min(distance, threshold * 1.5));
+    }
+  };
+
+  const handleTouchEnd = async () => {
+    if (pullDistance >= threshold) {
+      setIsRefreshing(true);
+      await onRefresh();
+      setTimeout(() => setIsRefreshing(false), 500);
+    }
+    setPullDistance(0);
+    startY.current = 0;
+  };
+
+  return (
+    <div
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      style={{ transform: `translateY(${pullDistance * 0.5}px)`, transition: pullDistance === 0 ? 'transform 0.3s' : 'none' }}
+    >
+      {pullDistance > 0 && (
+        <div className="flex items-center justify-center h-16 text-cyan-600 font-bold">
+          {isRefreshing ? (
+            <div className="animate-spin w-6 h-6 border-2 border-cyan-500 border-t-transparent rounded-full" />
+          ) : (
+            <span>{pullDistance >= threshold ? '↓ Bırak ve Yenile' : '↓ Yenile için çek'}</span>
+          )}
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+const NavBtn = ({ active, onClick, icon, label }) => (
+  <button
+    onClick={onClick}
+    className={`w-full flex items-center gap-4 p-5 rounded-[1.5rem] transition-all duration-300 transform hover:scale-105 active:scale-95 ${active ? 'bg-gradient-to-r from-cyan-600 to-cyan-500 text-white shadow-xl scale-105' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+      }`}>
+    {React.cloneElement(icon, { size: 22, className: active ? 'animate-pulse' : '' })}
+    <span className="text-[10px] font-black uppercase tracking-[0.2em] hidden lg:block">{label}</span>
+  </button>
+);
+
+// ============= ECR DONANIM DURUMU GOSTERGESI =============
+function ECRStatusIndicator({ status }) {
+  if (!status) return null;
+
+  const isConnected = status.connected;
+  const lastCheck = status.lastCheck || new Date().toLocaleTimeString('tr-TR');
+
+  return (
+    <div className={`p-3 rounded-[1.5rem] text-[10px] font-bold tracking-widest flex items-center gap-2 ${
+      isConnected
+        ? 'bg-emerald-100 text-emerald-700 border-2 border-emerald-300'
+        : 'bg-rose-100 text-rose-700 border-2 border-rose-300 animate-pulse'
+    }`}>
+      <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-600' : 'bg-rose-600 animate-pulse'}`} />
+      <span>ECR: {status.status}</span>
+      {isConnected && <span className="text-[8px] opacity-60 ml-auto">{lastCheck}</span>}
+    </div>
+  );
+}
+
+// ============= MAIN APP DEVAMI =============
+
+export default function App() {
+  const [activePage, setActivePage] = useState("login");
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [paymentAmount, setPaymentAmount] = useState(0);
+  const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
+
+  const [users, setUsers] = useState([]);
+  const [activeShift, setActiveShift] = useState(null);
+  const [shifts, setShifts] = useState([]);
+  const [shiftReport, setShiftReport] = useState(null);
+
+  const [inventory, setInventory] = useState([]);
+  const [tables, setTables] = useState([]);
+  const [recentOrders, setRecentOrders] = useState([]);
+  const [recentPayments, setRecentPayments] = useState([]);
+  const [selectedTable, setSelectedTable] = useState(null);
+  const [selectedItem, setSelectedItem] = useState(null);
+  const [qty, setQty] = useState(1);
+
+  const [notification, setNotification] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [todaySales, setTodaySales] = useState(0);
+  const [orderCount, setOrderCount] = useState(0);
+  const [confetti, setConfetti] = useState(false);
+  const [showShiftWelcome, setShowShiftWelcome] = useState(false);
+  const [dbError, setDbError] = useState(null);
+
+  // ECR Cihazı Durumu
+  const [ecrStatus, setEcrStatus] = useState(null);
+  const [ecrCheckInterval, setEcrCheckInterval] = useState(null);  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
+  const [isInventoryModalOpen, setIsInventoryModalOpen] = useState(false);
+  const [editingStaff, setEditingStaff] = useState(null);
+  const [editingInventory, setEditingInventory] = useState(null);
+  const [staffForm, setStaffForm] = useState({ name: '', pin: '', role: 'staff' });
+  const [inventoryForm, setInventoryForm] = useState({ name: '', price: '', stock: '', category: 'bar' });
+
+  const audioRef = useRef(null);
+  const { isTouchDevice } = useDeviceDetect();
+
+  const playSound = (type) => {
+    const sounds = {
+      success: 'https://assets.mixkit.co/active_storage/sfx/2018/2018-preview.mp3',
+      click: 'https://assets.mixkit.co/active_storage/sfx/2997/2997-preview.mp3',
+      error: 'https://assets.mixkit.co/active_storage/sfx/2955/2955-preview.mp3',
+      cash: 'https://assets.mixkit.co/active_storage/sfx/2003/2003-preview.mp3'
+    };
+
+    if (audioRef.current) {
+      audioRef.current.src = sounds[type] || sounds.click;
+      audioRef.current.volume = 0.3;
+      audioRef.current.play().catch(() => { });
+    }
+  };
+
+  const vibrate = (pattern = 50) => {
+    if ('vibrate' in navigator) {
+      navigator.vibrate(pattern);
+    }
+  };
+
+  const showNotification = useCallback((message, type = 'success') => {
+    playSound(type);
+    vibrate(type === 'success' ? 50 : [30, 50, 30]);
+    setNotification({ message, type });
+    setTimeout(() => setNotification(null), 3000);
+  }, []);
+
+  const fetchData = useCallback(async () => {
+    try {
+      setDbError(null);
+      // Ana verileri tek tek çekerek bir hata olduğunda diğerlerini etkilememesini sağlıyoruz
+      const invRes = await supabase.from('inventory').select('*').order('id');
+      if (invRes.error) {
+        console.error("Envanter hatası:", invRes.error.message);
+        setDbError(prev => prev || `Envanter tablosu hatası: ${invRes.error.message}`);
+      } else if (invRes.data) setInventory(invRes.data);
+
+      const tblsRes = await supabase.from('tables').select('*').order('id');
+      if (tblsRes.error) {
+        console.error("Tablo hatası:", tblsRes.error.message);
+        setDbError(prev => prev || `Masalar tablosu hatası: ${tblsRes.error.message}`);
+      } else if (tblsRes.data) setTables(tblsRes.data);
+
+      const usrsRes = await supabase.from('users').select('*');
+      if (usrsRes.error) {
+        console.error("Kullanıcı hatası:", usrsRes.error.message);
+        setDbError(prev => prev || `Kullanıcılar tablosu hatası: ${usrsRes.error.message}`);
+      } else if (usrsRes.data) setUsers(usrsRes.data);
+
+      const shiftsRes = await supabase.from('shifts').select('*').order('created_at', { ascending: false }).limit(20);
+      if (shiftsRes.error) {
+        if (shiftsRes.error.code === 'PGRST116' || shiftsRes.error.message.includes('not found')) {
+          console.warn("Shifts tablosu henüz oluşturulmamış olabilir.");
+        } else {
+          console.error("Vardiya hatası:", shiftsRes.error.message);
+          // Vardiya hatası kritik olmayabilir, dbError set etmiyoruz isterseniz sessiz kalabilir
+        }
+      }
+
+      if (shiftsRes.data) {
+        setShifts(shiftsRes.data);
+        const currentActive = shiftsRes.data.find(s => !s.end_time);
+        if (currentActive) {
+          setActiveShift({
+            id: currentActive.id,
+            startTime: new Date(currentActive.start_time).toLocaleString('tr-TR'),
+            rawStartTime: currentActive.start_time,
+            startInventory: currentActive.start_inventory
+          });
+        }
+      }
+
+      // Get all orders and payments from last 3 days to cover overnight sessions
+      const threeDaysAgo = new Date();
+      threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
+      const sinceDate = threeDaysAgo.toISOString();
+
+      const [ordersRes, paymentsRes] = await Promise.all([
+        supabase.from('orders').select('*').gte('created_at', sinceDate),
+        supabase.from('payments').select('*').gte('created_at', sinceDate)
+      ]);
+
+      if (ordersRes.data) {
+        setRecentOrders(ordersRes.data);
+        const total = ordersRes.data.reduce((sum, o) => sum + (o.price * o.qty), 0);
+        setTodaySales(total);
+        setOrderCount(ordersRes.data.length);
+      }
+
+      if (paymentsRes.data) {
+        setRecentPayments(paymentsRes.data);
+      }
+    } catch (err) {
+      console.error("Genel veri çekme hatası:", err);
+      setDbError("Supabase bağlantısı kurulamadı veya tablo hatası mevcut.");
+      showNotification("Veritabanı bağlantı hatası!", "error");
+    }
+  }, [showNotification]);
+
+  useEffect(() => {
+    fetchData();
+
+    const channel = supabase
+      .channel('pos-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory' }, fetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tables' }, fetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, fetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, fetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, fetchData)
+      .subscribe();
+
+    // ECR Cihazı durumunu periyodik olarak kontrol et
+    const checkECR = async () => {
+      const status = await checkECRConnection();
+      setEcrStatus(status);
+    };
+
+    // İlk kontrol
+    checkECR();
+
+    // 30 saniyede bir kontrol et
+    const intervalId = setInterval(checkECR, 30000);
+    setEcrCheckInterval(intervalId);
+
+    return () => {
+      channel.unsubscribe();
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, [fetchData]);
+
+  useEffect(() => {
+    if (selectedTable) {
+      const tableOrders = recentOrders.filter(o => o.table_id === selectedTable.id && (!selectedTable.opened_at || new Date(o.created_at) >= new Date(new Date(selectedTable.opened_at).getTime() - 1000)));
+      const tablePayments = recentPayments.filter(p => p.table_id === selectedTable.id && (!selectedTable.opened_at || new Date(p.created_at) >= new Date(new Date(selectedTable.opened_at).getTime() - 1000)));
+      const ordersSum = tableOrders.reduce((sum, o) => sum + (o.price * o.qty), 0);
+      const paymentsSum = tablePayments.reduce((sum, p) => sum + p.amount, 0);
+      const calculatedBalance = Math.max(0, ordersSum - paymentsSum);
+      setPaymentAmount(calculatedBalance);
+    }
+  }, [selectedTable, recentOrders, recentPayments]);
+
+  useEffect(() => {
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') {
+        if (isInventoryModalOpen) {
+          setIsInventoryModalOpen(false);
+          setEditingInventory(null);
+          setInventoryForm({ name: '', price: '', stock: '', category: 'bar' });
+        }
+        if (isStaffModalOpen) {
+          setIsStaffModalOpen(false);
+          setEditingStaff(null);
+          setStaffForm({ name: '', pin: '', role: 'staff' });
+        }
+        if (isOrderModalOpen) {
+          setIsOrderModalOpen(false);
+          setQty(1);
+          setSelectedItem(null);
+        }
+        if (isPaymentModalOpen) {
+          setIsPaymentModalOpen(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isInventoryModalOpen, isStaffModalOpen, isOrderModalOpen, isPaymentModalOpen]);
+
+  const handleSaveStaff = async () => {
+    if (!staffForm.name || !staffForm.pin) {
+      showNotification("Tüm alanları doldurun!", "error");
+      return;
+    }
+
+    if (staffForm.pin.length !== 4) {
+      showNotification("PIN 4 haneli olmalı!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      if (editingStaff) {
+        const { error } = await supabase
+          .from('users')
+          .update({
+            name: staffForm.name,
+            pin: staffForm.pin,
+            role: staffForm.role
+          })
+          .eq('id', editingStaff.id);
+
+        if (error) throw error;
+        showNotification("Personel güncellendi! ✅", "success");
+      } else {
+        const { error } = await supabase
+          .from('users')
+          .insert([{
+            name: staffForm.name,
+            pin: staffForm.pin,
+            role: staffForm.role
+          }]);
+
+        if (error) throw error;
+        showNotification("Personel eklendi! 🎉", "success");
+      }
+
+      setIsStaffModalOpen(false);
+      setStaffForm({ name: '', pin: '', role: 'staff' });
+      setEditingStaff(null);
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteStaff = async (id) => {
+    if (!window.confirm("Bu personeli silmek istediğinize emin misiniz?")) return;
+
+    try {
+      const { error } = await supabase.from('users').delete().eq('id', id);
+      if (error) throw error;
+      showNotification("Personel silindi", "success");
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    }
+  };
+
+  const handleEditStaff = (user) => {
+    setEditingStaff(user);
+    setStaffForm({
+      name: user.name,
+      pin: user.pin,
+      role: user.role
+    });
+    setIsStaffModalOpen(true);
+  };
+
+  const handleSaveInventory = async () => {
+    if (!inventoryForm.name || !inventoryForm.price || !inventoryForm.stock) {
+      showNotification("Tüm alanları doldurun!", "error");
+      return;
+    }
+
+    if (parseFloat(inventoryForm.price) <= 0) {
+      showNotification("Fiyat 0'dan büyük olmalı!", "error");
+      return;
+    }
+
+    if (parseInt(inventoryForm.stock) < 0) {
+      showNotification("Stok negatif olamaz!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      if (editingInventory) {
+        const { error } = await supabase
+          .from('inventory')
+          .update({
+            name: inventoryForm.name,
+            price: parseFloat(inventoryForm.price),
+            stock: parseInt(inventoryForm.stock),
+            category: inventoryForm.category
+          })
+          .eq('id', editingInventory.id);
+
+        if (error) throw error;
+        showNotification("Ürün güncellendi! ✅", "success");
+      } else {
+        const { error } = await supabase
+          .from('inventory')
+          .insert([{
+            name: inventoryForm.name,
+            price: parseFloat(inventoryForm.price),
+            stock: parseInt(inventoryForm.stock),
+            category: inventoryForm.category
+          }]);
+
+        if (error) throw error;
+        showNotification("Ürün eklendi! 🎉", "success");
+      }
+
+      setIsInventoryModalOpen(false);
+      setInventoryForm({ name: '', price: '', stock: '', category: 'bar' });
+      setEditingInventory(null);
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleDeleteInventory = async (id) => {
+    if (!window.confirm("Bu ürünü silmek istediğinize emin misiniz?")) return;
+
+    try {
+      const { error } = await supabase.from('inventory').delete().eq('id', id);
+      if (error) throw error;
+      showNotification("Ürün silindi", "success");
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    }
+  };
+
+  const handleEditInventory = (item) => {
+    setEditingInventory(item);
+    setInventoryForm({
+      name: item.name,
+      price: item.price.toString(),
+      stock: item.stock.toString(),
+      category: item.category
+    });
+    setIsInventoryModalOpen(true);
+  };
+
+  const handleLogin = (pin) => {
+    if (users.length === 0) {
+      showNotification("Lütfen bekleyin...", "error");
+      fetchData();
+      return;
+    }
+    const user = users.find(u => String(u.pin).trim() === String(pin).trim());
+    if (user) {
+      setCurrentUser(user);
+      setIsAdmin(user.role === 'admin');
+      setActivePage("tables");
+      showNotification(`Hoşgeldin, ${user.name || 'Kullanıcı'}! 👋`, "success");
+    } else {
+      showNotification("Hatalı PIN!", "error");
+    }
+  };
+
+  const addTable = async () => {
+    setIsLoading(true);
+    playSound('click');
+    vibrate(30);
+
+    try {
+      const nextTableNum = tables.length > 0
+        ? Math.max(...tables.map(t => parseInt(t.name.split(' ')[1]) || 0)) + 1
+        : 1;
+
+      const { error } = await supabase
+        .from('tables')
+        .insert([{ name: `Masa ${nextTableNum}`, total: 0 }]);
+
+      if (error) {
+        showNotification("Masa eklenemedi!", "error");
+      } else {
+        showNotification("Yeni masa eklendi! ✨", "success");
+        fetchData();
+      }
+    } catch (err) {
+      showNotification("Bir hata oluştu!", "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const removeTable = async (id) => {
+    if (!window.confirm("Bu masayı silmek istediğinize emin misiniz?")) return;
+
+    playSound('click');
+    vibrate([30, 50]);
+
+    try {
+      const { error } = await supabase.from('tables').delete().eq('id', id);
+      if (error) {
+        showNotification("Masa silinemedi!", "error");
+      } else {
+        if (selectedTable?.id === id) setSelectedTable(null);
+        showNotification("Masa silindi", "success");
+        fetchData();
+      }
+    } catch (err) {
+      showNotification("Bir hata oluştu!", "error");
+    }
+  };
+
+  const startShift = async () => {
+    if (inventory.length === 0) {
+      showNotification("Stok verileri yükleniyor...", "error");
+      return;
+    }
+
+    if (!currentUser) {
+      showNotification("Oturum açmış kullanıcı bulunamadı!", "error");
+      return;
+    }
+
+    console.log("Starting shift for user:", currentUser);
+    setIsLoading(true);
+
+    try {
+      const startInv = inventory.map(i => ({
+        id: i.id,
+        name: i.name,
+        stock: Number(i.stock) || 0,
+        price: Number(i.price) || 0
+      }));
+
+      const shiftData = {
+        staff_name: currentUser.name || 'Bilinmeyen',
+        start_inventory: startInv,
+        start_time: new Date().toISOString()
+      };
+
+      // UUID kontrolü: Eğer ID UUID formatında değilse (örn. sayıysa) 
+      // veri tabanında hataya sebep olmaması için user_id'yi göndermiyoruz
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(currentUser.id);
+      if (isUUID) {
+        shiftData.user_id = currentUser.id;
+      }
+
+      console.log("Inserting shift data:", shiftData);
+
+      const { data, error } = await supabase
+        .from('shifts')
+        .insert([shiftData])
+        .select()
+        .single();
+
+      if (error) {
+        console.error("Supabase Start Shift Error:", error);
+        // Supabase error 22P02: invalid text representation for UUID
+        if (error.code === '22P02' || error.message?.includes('uuid')) {
+          throw new Error("Veritabanı tipi uyuşmazlığı. Lütfen 'fix_shift_userid.sql' dosyasındaki kodu Supabase SQL Editor'de çalıştırarak kolon tipini düzeltin.");
+        }
+        // Check for NOT NULL violation on user_id
+        if (error.message?.includes('null value in column "user_id"')) {
+          throw new Error("Kullanıcı ID hatası. Lütfen 'fix_shift_userid.sql' dosyasını Supabase SQL Editor'de çalıştırın.");
+        }
+        throw error;
+      }
+
+      console.log("Shift started successfully:", data);
+
+      setActiveShift({
+        id: data.id,
+        startTime: new Date(data.start_time).toLocaleString('tr-TR'),
+        rawStartTime: data.start_time,
+        startInventory: startInv
+      });
+      setShiftReport(null);
+      setShowShiftWelcome(true);
+      setConfetti(true);
+      setTimeout(() => {
+        setShowShiftWelcome(false);
+        setConfetti(false);
+      }, 4000);
+      showNotification("Vardiya başlatıldı! 🚀", "success");
+      await fetchData();
+    } catch (err) {
+      console.error("Caught error in startShift:", err);
+      showNotification("Vardiya başlatılamadı: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const endShift = async () => {
+    if (!activeShift) {
+      console.warn("endShift called but activeShift is null");
+      return;
+    }
+
+    console.log("Ending shift operation started for ID:", activeShift.id);
+    setIsLoading(true);
+
+    try {
+      const currentInventory = inventory || [];
+      // NEW LOGIC: Calculate revenue from ORDERS instead of stock diff
+      // This prevents errors from manual stock adjustments
+      console.log("Fetching orders since:", activeShift.rawStartTime);
+
+      const { data: shiftOrders, error: ordersError } = await supabase
+        .from('orders')
+        .select('*')
+        .gte('created_at', activeShift.rawStartTime);
+
+      if (ordersError) throw ordersError;
+
+      // Group orders by item
+      const itemSales = {};
+      let totalRev = 0;
+
+      shiftOrders.forEach(order => {
+        const lineTotal = order.price * order.qty;
+        totalRev += lineTotal;
+
+        if (!itemSales[order.item_name]) {
+          itemSales[order.item_name] = { qty: 0, revenue: 0 };
+        }
+        itemSales[order.item_name].qty += order.qty;
+        itemSales[order.item_name].revenue += lineTotal;
+      });
+
+      // Build the report based on inventory list to match UI structure
+      // We map over current inventory but pull sold data from our orders calculation
+      const report = currentInventory.map(item => {
+        const salesData = itemSales[item.name] || { qty: 0, revenue: 0 };
+        const originalStartItem = activeShift.startInventory?.find(i => i.id === item.id);
+        const startStock = originalStartItem ? Number(originalStartItem.stock) : 0;
+
+        return {
+          name: item.name,
+          start: startStock, // Just for display
+          current: Number(item.stock),
+          sold: salesData.qty,
+          revenue: salesData.revenue
+        };
+      });
+
+      // Also include items that might have been sold but deleted from inventory (edge case)
+      // or items not in current inventory view? Assuming inventory list is complete.
+
+      const endInv = currentInventory.map(i => ({
+        id: i.id,
+        name: i.name,
+        stock: Number(i.stock) || 0,
+        price: Number(i.price) || 0
+      }));
+
+      console.log("Calculated Totals:", { totalRev, reportLength: report.length });
+
+      if (isNaN(totalRev)) {
+        console.error("Critical calculation error: total_revenue is NaN", report);
+        throw new Error("Hesaplama hatası: Ciro rakam değil (NaN).");
+      }
+
+      const updatePayload = {
+        end_time: new Date().toISOString(),
+        end_inventory: endInv,
+        total_revenue: totalRev
+      };
+
+      console.log("Sending update to Supabase:", updatePayload);
+
+      const { data, error } = await supabase.from('shifts')
+        .update(updatePayload)
+        .eq('id', activeShift.id)
+        .select();
+
+      if (error) {
+        console.error("Supabase Update Error Details:", error);
+        throw new Error(`Veritabanı hatası (${error.code}): ${error.message}`);
+      }
+
+      // ECR cihazından Z-Raporu al
+      const zReportResult = await getECRZReport();
+      if (zReportResult.success) {
+        console.log('Z-Raporu başarıyla alındı:', zReportResult.data);
+        // Z-Raporu verilerini gerekirse Supabase'e kaydet
+        if (zReportResult.data) {
+          try {
+            await supabase.from('shifts').update({
+              ecr_z_report: zReportResult.data,
+              ecr_z_report_date: new Date().toISOString()
+            }).eq('id', activeShift.id);
+          } catch (reportErr) {
+            console.warn('Z-Raporu kaydedilemedi:', reportErr);
+          }
+        }
+      } else {
+        console.warn('Z-Raporu alınamadı:', zReportResult.message);
+      }
+
+      setShiftReport({
+        items: report.sort((a, b) => b.revenue - a.revenue), // Sort by revenue
+        startTime: activeShift.startTime,
+        endTime: new Date().toLocaleString('tr-TR'),
+        totalRev: totalRev,
+        ecrZReport: zReportResult.success ? zReportResult.data : null
+      });
+
+      setActiveShift(null);
+      setActivePage("reports");
+
+      if (totalRev > 1000) {
+        setConfetti(true);
+        setTimeout(() => setConfetti(false), 3000);
+      }
+
+      showNotification(`Vardiya başarıyla kapandı! ${totalRev.toFixed(0)} ₺ 🎉`, "success");
+      await fetchData();
+    } catch (err) {
+      console.error("EndShift Catch Block:", err);
+      showNotification("Sistem Hatası: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleQuickAdd = useCallback(async (item) => {
+    if (!selectedTable) {
+      showNotification("Önce masa seç!", "error");
+      return;
+    }
+
+    if (item.stock < 1) {
+      showNotification("Stok yok!", "error");
+      return;
+    }
+
+    if (!activeShift && !isAdmin) {
+      showNotification("Vardiya kapalı!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      // Get latest table data to prevent race conditions
+      const { data: latestTable, error: tableFetchError } = await supabase
+        .from('tables')
+        .select('*')
+        .eq('id', selectedTable.id)
+        .single();
+
+      if (tableFetchError) throw tableFetchError;
+
+      const now = new Date().toISOString();
+      const firstOrder = latestTable.total === 0;
+
+      const [orderRes, invRes, tableRes] = await Promise.all([
+        supabase.from('orders').insert([{
+          table_id: selectedTable.id,
+          item_name: item.name,
+          qty: 1,
+          price: item.price,
+          user_id: currentUser?.id,
+          created_at: now,
+          status: 'verildi'
+        }]),
+        supabase.from('inventory').update({ stock: item.stock - 1 }).eq('id', item.id),
+        supabase.from('tables').update({
+          total: latestTable.total + item.price,
+          ...(firstOrder ? { opened_at: now } : {})
+        }).eq('id', selectedTable.id)
+      ]);
+
+      if (orderRes.error || invRes.error || tableRes.error) {
+        throw new Error("Sipariş eklenirken hata oluştu");
+      }
+
+      showNotification(`⚡ ${item.name} eklendi`, "success");
+
+      setInventory(prev => prev.map(i =>
+        i.id === item.id ? { ...i, stock: i.stock - 1 } : i
+      ));
+      setTables(prev => prev.map(t =>
+        t.id === selectedTable.id ? { ...t, total: t.total + item.price } : t
+      ));
+      setSelectedTable(prev => prev ? { ...prev, total: prev.total + item.price } : null);
+
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [selectedTable, activeShift, isAdmin, currentUser, showNotification]);
+
+  const addOrder = useCallback(async () => {
+    if (!selectedItem || !selectedTable) return;
+
+    if (selectedItem.stock < qty) {
+      showNotification(`Yetersiz stok!(Kalan: ${selectedItem.stock})`, "error");
+      return;
+    }
+
+    if (!activeShift && !isAdmin) {
+      showNotification("Vardiya kapalı!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      // Get latest table data to prevent race conditions
+      const { data: latestTable, error: tableFetchError } = await supabase
+        .from('tables')
+        .select('*')
+        .eq('id', selectedTable.id)
+        .single();
+
+      if (tableFetchError) throw tableFetchError;
+
+      const now = new Date().toISOString();
+      const firstOrder = latestTable.total === 0;
+      const totalPrice = selectedItem.price * qty;
+
+      const [orderRes, invRes, tableRes] = await Promise.all([
+        supabase.from('orders').insert([{
+          table_id: selectedTable.id,
+          item_name: selectedItem.name,
+          qty: qty,
+          price: selectedItem.price,
+          user_id: currentUser?.id,
+          created_at: now,
+          status: 'verildi'
+        }]),
+        supabase.from('inventory').update({ stock: selectedItem.stock - qty }).eq('id', selectedItem.id),
+        supabase.from('tables').update({
+          total: latestTable.total + totalPrice,
+          ...(firstOrder ? { opened_at: now } : {})
+        }).eq('id', selectedTable.id)
+      ]);
+
+      if (orderRes.error || invRes.error || tableRes.error) {
+        throw new Error("Sipariş eklenirken hata oluştu");
+      }
+
+      showNotification(`${qty}x ${selectedItem.name} eklendi! ✅`, "success");
+
+      setInventory(prev => prev.map(i =>
+        i.id === selectedItem.id ? { ...i, stock: i.stock - qty } : i
+      ));
+      setTables(prev => prev.map(t =>
+        t.id === selectedTable.id ? { ...t, total: t.total + totalPrice } : t
+      ));
+      setSelectedTable(prev => prev ? { ...prev, total: prev.total + totalPrice } : null);
+
+      setIsOrderModalOpen(false);
+      setQty(1);
+      setSelectedItem(null);
+
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [selectedItem, selectedTable, qty, activeShift, isAdmin, currentUser, showNotification]);
+
+  const handlePayment = async (type) => {
+    if (paymentAmount <= 0) {
+      showNotification("Geçersiz tutar!", "error");
+      return;
+    }
+
+    if (paymentAmount > selectedTable.total) {
+      showNotification("Masa bakiyesinden fazla ödeme girilemez!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+    playSound('cash');
+    vibrate([50, 100, 50]);
+
+    try {
+      // Get latest table data to prevent race conditions
+      const { data: latestTable, error: tableFetchError } = await supabase
+        .from('tables')
+        .select('*')
+        .eq('id', selectedTable.id)
+        .single();
+
+      if (tableFetchError) throw tableFetchError;
+
+      const remainingTotal = latestTable.total - paymentAmount;
+
+      // Masanın siparişlerini al
+      const { data: tableOrders } = await supabase
+        .from('orders')
+        .select('*')
+        .eq('table_id', selectedTable.id)
+        .gte('created_at', latestTable.opened_at || new Date().toISOString());
+
+      // ECR cihazına ödeme gönder
+      const ecrResult = await sendPaymentToECR(
+        paymentAmount,
+        type,
+        {
+          orderId: `TABLE_${selectedTable.id}_${Date.now()}`,
+          description: `${selectedTable.name} - ${paymentAmount} ₺`,
+          items: mapOrdersToECRFormat(tableOrders || [], inventory)
+        }
+      );
+
+      // ECR hatası varsa warning göster ama yine de ödemeyi kaydet (fallback mode)
+      if (!ecrResult.success) {
+        showNotification(`⚠️ ECR: ${ecrResult.message} - Ödeme yerel olarak işleniyor`, "error");
+      }
+
+      // Yine de Supabase'e kaydet (ECR başarılı olsun ya da olmasın)
+      await supabase.from('payments').insert([{
+        table_id: selectedTable.id,
+        amount: paymentAmount,
+        payment_type: type,
+        user_id: currentUser?.id,
+        created_at: new Date().toISOString(),
+        ecr_transaction_id: ecrResult.success ? ecrResult.transactionId : null,
+        ecr_receipt_number: ecrResult.success ? ecrResult.receiptNumber : null
+      }]);
+
+      await supabase.from('tables').update({
+        total: remainingTotal,
+        ...(remainingTotal <= 0 ? { opened_at: null } : {})
+      }).eq('id', selectedTable.id);
+
+      const successMsg = ecrResult.success 
+        ? `${type} ödemesi alındı: ${paymentAmount} ₺ 💰\n✅ ECR İşlem ID: ${ecrResult.transactionId}`
+        : `${type} ödemesi alındı: ${paymentAmount} ₺ 💰\n(ECR bağlantısız - lokal işlem)`;
+      
+      showNotification(successMsg, "success");
+
+      if (remainingTotal <= 0) {
+        setIsPaymentModalOpen(false);
+        setSelectedTable(null);
+      } else {
+        setSelectedTable(prev => prev ? { ...prev, total: remainingTotal } : null);
+        setPaymentAmount(remainingTotal);
+      }
+
+      await fetchData();
+    } catch (err) {
+      showNotification("Ödeme işlemi başarısız!", "error");
+      console.error('Ödeme hatası:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const cancelOrder = async (order) => {
+    if (!isAdmin) {
+      showNotification("Bu işlem için yetkiniz yok!", "error");
+      return;
+    }
+
+    if (!window.confirm(`${order.item_name} siparişini iptal etmek istediğinize emin misiniz?`)) return;
+
+    setIsLoading(true);
+    playSound('error');
+    vibrate([100, 50, 100]);
+
+    try {
+      const item = inventory.find(i => i.name === order.item_name);
+
+      // Get latest table data to prevent race conditions
+      const { data: latestTable, error: tableFetchError } = await supabase
+        .from('tables')
+        .select('*')
+        .eq('id', selectedTable.id)
+        .single();
+
+      if (tableFetchError) throw tableFetchError;
+
+      const newTotal = Math.max(0, latestTable.total - (order.price * order.qty));
+
+      const promises = [
+        supabase.from('orders').delete().eq('id', order.id),
+        supabase.from('tables').update({
+          total: newTotal,
+          ...(newTotal === 0 ? { opened_at: null } : {})
+        }).eq('id', selectedTable.id)
+      ];
+
+      if (item) {
+        promises.push(supabase.from('inventory').update({ stock: item.stock + order.qty }).eq('id', item.id));
+      }
+
+      const results = await Promise.all(promises);
+      const error = results.find(r => r.error);
+      if (error) throw error.error;
+
+      showNotification("Sipariş iptal edildi", "success");
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const toggleOrderStatus = async (orderGroup) => {
+    const newStatus = orderGroup.status === 'verildi' ? 'devam ediyor' : 'verildi';
+    const orderIds = orderGroup.orders.map(o => o.id);
+
+    setIsLoading(true);
+    try {
+      const { error } = await supabase
+        .from('orders')
+        .update({ status: newStatus })
+        .in('id', orderIds);
+
+      if (error) throw error;
+      showNotification("Durum güncellendi", "success");
+      await fetchData();
+    } catch (err) {
+      showNotification("Hata: " + err.message, "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  if (activePage === "login") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-cyan-900 to-slate-900 flex items-center justify-center p-4 relative overflow-hidden">
+        <div className="absolute inset-0 opacity-20">
+          <div className="absolute top-20 left-20 w-72 h-72 bg-cyan-500 rounded-full blur-3xl animate-pulse"></div>
+          <div className="absolute bottom-20 right-20 w-96 h-96 bg-blue-500 rounded-full blur-3xl animate-pulse delay-1000"></div>
+        </div>
+
+        <div className="bg-white p-12 rounded-[3rem] w-full max-w-sm text-center shadow-2xl border-t-8 border-cyan-500 transform hover:scale-105 transition-all duration-300 relative z-10">
+          {dbError && (
+            <div className="mb-6 p-4 bg-rose-50 border-2 border-rose-200 rounded-2xl text-rose-600 text-[10px] font-black uppercase text-left flex items-start gap-3 animate-pulse">
+              <AlertTriangle className="shrink-0" size={20} />
+              <div>
+                <p className="mb-1">⚠️ Veritabanı Hatası:</p>
+                <p className="opacity-75">{dbError}</p>
+              </div>
+            </div>
+          )}
+          <div className="animate-bounce mb-6">
+            <Waves className="mx-auto text-cyan-600" size={60} />
+          </div>
+          <h2 className="text-3xl font-black mb-2 italic uppercase bg-gradient-to-r from-cyan-600 to-blue-600 bg-clip-text text-transparent">
+            Medos İskele Beach Pos
+          </h2>
+          <p className="text-slate-400 text-xs mb-2 uppercase tracking-wider">Güvenli Giriş</p>
+          <p className="text-slate-300 text-[10px] mb-8">{isTouchDevice ? '📱 Touch Mode' : '🖱️ Desktop Mode'}</p>
+          <input
+            type="password"
+            inputMode="numeric"
+            autoFocus
+            maxLength={4}
+            placeholder="••••"
+            onChange={(e) => {
+              vibrate(10);
+              if (e.target.value.length === 4) handleLogin(e.target.value);
+            }}
+            className="w-full bg-slate-100 p-6 rounded-3xl text-center text-5xl font-black outline-none border-4 border-transparent focus:border-cyan-500 focus:shadow-xl tracking-[0.4em] transition-all duration-300"
+          />
+        </div>
+        <audio ref={audioRef} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen bg-[#F8FAFC] text-slate-900 font-sans relative">
+      {confetti && (
+        <div className="fixed inset-0 pointer-events-none z-50">
+          {[...Array(50)].map((_, i) => (
+            <div
+              key={i}
+              className="absolute animate-confetti"
+              style={{
+                left: `${Math.random() * 100}%`,
+                top: `-${Math.random() * 20}%`,
+                animationDelay: `${Math.random() * 3}s`,
+                animationDuration: `${2 + Math.random() * 3}s`
+              }}
+            >
+              🎉
+            </div>
+          ))}
+        </div>
+      )}
+
+      {notification && (
+        <div className={`fixed top-8 right-8 z-50 p-6 rounded-[2rem] shadow-2xl transform animate-slideInRight min-w-[320px]
+            ${notification.type === 'success' ? 'bg-gradient-to-r from-emerald-500 to-emerald-600' : 'bg-gradient-to-r from-rose-500 to-rose-600'}
+      text-white font-black text-sm flex items-center gap-4`}>
+          {notification.type === 'success' ? <CheckCircle2 size={24} /> : <XCircle size={24} />}
+          <span>{notification.message}</span>
+        </div>
+      )}
+
+      {/* SHIFT WELCOME OVERLAY */}
+      {showShiftWelcome && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-xl animate-fadeIn p-4 overflow-hidden">
+          {/* Background Decorative Blobs */}
+          <div className="absolute top-1/4 -left-20 w-80 h-80 bg-cyan-500/30 rounded-full blur-[100px] animate-pulse"></div>
+          <div className="absolute bottom-1/4 -right-20 w-80 h-80 bg-blue-500/30 rounded-full blur-[100px] animate-pulse delay-700"></div>
+
+          <div className="relative bg-white/10 backdrop-blur-2xl p-12 rounded-[4rem] border border-white/20 shadow-[0_32px_64px_-15px_rgba(0,0,0,0.5)] transform animate-scaleIn text-center max-w-lg w-full flex flex-col items-center">
+
+            {/* Animated Icon Container */}
+            <div className="relative mb-10 w-32 h-32">
+              <div className="absolute inset-0 bg-gradient-to-br from-cyan-400 to-blue-500 rounded-full animate-pulse-glow opacity-50"></div>
+              <div className="absolute inset-2 bg-slate-900/80 rounded-full flex items-center justify-center backdrop-blur-xl border border-white/10">
+                <Sparkles className="text-cyan-400 animate-float" size={56} />
+              </div>
+            </div>
+
+            <h2 className="text-5xl font-black mb-6 tracking-tighter leading-tight italic uppercase">
+              <span className="block text-white mb-2">Harika Bir</span>
+              <span className="bg-gradient-to-r from-cyan-400 via-blue-400 to-emerald-400 bg-clip-text text-transparent drop-shadow-sm">
+                Vardiya, {currentUser?.name}!
+              </span>
+            </h2>
+
+            <div className="h-1 w-24 bg-gradient-to-r from-transparent via-cyan-500 to-transparent mb-8"></div>
+
+            <p className="text-cyan-100/70 font-bold text-xl uppercase tracking-[0.2em] mb-10">
+              Sistem Hazır • İyi Çalışmalar
+            </p>
+
+            <div className="flex gap-6 items-center">
+              <div className="w-16 h-16 bg-white/5 rounded-3xl flex items-center justify-center text-3xl animate-bounce delay-0 border border-white/5 shadow-inner">
+                ☕
+              </div>
+              <div className="w-16 h-16 bg-white/5 rounded-3xl flex items-center justify-center text-3xl animate-bounce delay-150 border border-white/5 shadow-inner">
+                🚀
+              </div>
+              <div className="w-16 h-16 bg-white/5 rounded-3xl flex items-center justify-center text-3xl animate-bounce delay-300 border border-white/5 shadow-inner">
+                💰
+              </div>
+            </div>
+
+            {/* Subtle Progress Bar for auto-close hint */}
+            <div className="absolute bottom-0 left-0 h-2 bg-gradient-to-r from-cyan-500 to-blue-500 w-full animate-[shrinkW_4s_linear_forwards]"></div>
+          </div>
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 flex items-center justify-center pointer-events-none">
+          <div className="bg-white p-8 rounded-[2rem] shadow-2xl">
+            <div className="animate-spin w-12 h-12 border-4 border-cyan-500 border-t-transparent rounded-full"></div>
+          </div>
+        </div>
+      )}
+
+      <aside className="w-24 lg:w-72 bg-gradient-to-b from-slate-900 to-slate-800 text-white flex flex-col p-8 shrink-0 shadow-2xl">
+        <div className="flex items-center gap-3 mb-12 text-cyan-400 font-black italic text-xl uppercase tracking-tighter group cursor-pointer">
+          <Waves size={32} className="group-hover:animate-bounce" />
+          <span className="hidden lg:block">Medos İskele</span>
+        </div>
+
+        <div className="hidden lg:block mb-8 p-6 bg-slate-800/50 rounded-[2rem] backdrop-blur">
+          <div className="flex items-center gap-2 mb-4">
+            <Sparkles className="text-yellow-400" size={20} />
+            <span className="text-[10px] uppercase font-black text-slate-400">Bugün</span>
+          </div>
+          <div className="space-y-3">
+            <div className="flex justify-between items-center">
+              <span className="text-xs text-slate-400">Satış</span>
+              <span className="text-2xl font-black italic text-cyan-400">{todaySales.toFixed(0)} ₺</span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-xs text-slate-400">Sipariş</span>
+              <span className="text-xl font-black text-emerald-400">{orderCount}</span>
+            </div>
+          </div>
+        </div>
+
+        <StockSummaryWidget activeShift={activeShift} inventory={inventory} />
+
+        <ECRStatusIndicator status={ecrStatus} />
+
+        <nav className="flex flex-col gap-3 flex-1">
+          <NavBtn active={activePage === 'tables'} onClick={() => { setActivePage('tables'); playSound('click'); vibrate(20); }} icon={<LayoutGrid />} label="Masalar" />
+          <NavBtn active={activePage === 'bar'} onClick={() => { setActivePage('bar'); playSound('click'); vibrate(20); }} icon={<GlassWater />} label="Bar" />
+          <NavBtn active={activePage === 'cafe'} onClick={() => { setActivePage('cafe'); playSound('click'); vibrate(20); }} icon={<Anchor />} label="Mutfak" />
+          {isAdmin && (
+            <div className="mt-6 pt-6 border-t border-slate-700 space-y-3">
+              <NavBtn active={activePage === 'users'} onClick={() => { setActivePage('users'); playSound('click'); vibrate(20); }} icon={<Users />} label="Personel" />
+              <NavBtn active={activePage === 'inventory'} onClick={() => { setActivePage('inventory'); playSound('click'); vibrate(20); }} icon={<Settings />} label="Stok/Fiyat" />
+              <NavBtn active={activePage === 'reports'} onClick={() => { setActivePage('reports'); playSound('click'); vibrate(20); }} icon={<ClipboardList />} label="Raporlar" />
+            </div>
+          )}
+        </nav>
+
+        <div className="mt-auto pt-6 border-t border-slate-700 space-y-4 text-center font-black">
+          {currentUser && (
+            <div className="hidden lg:flex items-center gap-3 p-4 bg-slate-800/50 rounded-2xl backdrop-blur">
+              <div className="w-10 h-10 bg-gradient-to-br from-cyan-400 to-blue-500 rounded-full flex items-center justify-center text-white font-black">
+                {(currentUser.name || 'U')[0]}
+              </div>
+              <div className="text-left flex-1">
+                <div className="text-[10px] text-slate-400 uppercase">Aktif</div>
+                <div className="text-sm text-white truncate">{currentUser.name || currentUser.pin}</div>
+              </div>
+            </div>
+          )}
+          {!activeShift ? (
+            <button onClick={startShift} className="w-full bg-gradient-to-r from-emerald-600 to-emerald-500 p-4 rounded-2xl text-[10px] uppercase flex items-center justify-center gap-2 hover:scale-105 hover:shadow-xl transition-all duration-300 active:scale-95">
+              <Clock size={16} /> <span className="hidden lg:inline">Vardiya Aç</span>
+            </button>
+          ) : (
+            <button onClick={endShift} className="w-full bg-gradient-to-r from-rose-600 to-rose-500 p-4 rounded-2xl text-[10px] uppercase flex items-center justify-center gap-2 hover:scale-105 hover:shadow-xl transition-all duration-300 active:scale-95 animate-pulse">
+              <LogOut size={16} /> <span className="hidden lg:inline">Vardiya Kapat</span>
+            </button>
+          )}
+          <button onClick={() => {
+            setActivePage('login');
+            setCurrentUser(null);
+            setIsAdmin(false);
+            setSelectedTable(null);
+            setActiveShift(null);
+            playSound('click');
+            showNotification("Çıkış yapıldı", "success");
+          }} className="text-slate-500 text-[10px] uppercase hover:text-white transition-colors">
+            Güvenli Çıkış
+          </button>
+        </div>
+      </aside>
+
+      <main className="flex-1 p-8 lg:p-12 overflow-y-auto">
+        <PullToRefresh onRefresh={fetchData}>
+          {activePage === 'tables' && (
+            <div>
+              <div className="flex justify-between items-center mb-10">
+                <div>
+                  <h2 className="text-4xl font-black italic uppercase tracking-tighter bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                    Masa Planı
+                  </h2>
+                  <p className="text-slate-400 text-sm mt-2 flex items-center gap-2">
+                    <span className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse"></span>
+                    {tables.length} aktif masa
+                  </p>
+                </div>
+                {isAdmin && (
+                  <button
+                    onClick={addTable}
+                    disabled={isLoading}
+                    className="bg-gradient-to-r from-cyan-600 to-cyan-500 text-white px-8 py-4 rounded-2xl font-black uppercase text-xs flex items-center gap-2 shadow-xl hover:scale-105 hover:shadow-2xl transition-all duration-300 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed">
+                    <PlusCircle size={20} /> Yeni Masa Ekle
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                {tables.map(t => (
+                  <SwipeableTableCard
+                    key={t.id}
+                    table={t}
+                    onSelect={(table) => {
+                      if (selectedTable?.id === table?.id) {
+                        setSelectedTable(null);
+                      } else {
+                        setSelectedTable(table);
+                        playSound('click');
+                        vibrate(30);
+                      }
+                    }}
+                    onDelete={removeTable}
+                    isSelected={selectedTable?.id === t.id}
+                    isAdmin={isAdmin}
+                    paymentNode={selectedTable?.id === t.id ? (
+                      <div className="w-full flex flex-col gap-4">
+                        <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                          <p className="text-center text-xs text-slate-400 font-bold uppercase mb-1">Ödenecek</p>
+                          <div className="flex items-center justify-center gap-1 text-3xl font-black italic text-emerald-600">
+                            <input
+                              type="number"
+                              value={paymentAmount}
+                              onChange={(e) => setPaymentAmount(Math.min(t.total, Number(e.target.value)))}
+                              className="w-24 bg-transparent text-center outline-none border-b-2 border-emerald-200 focus:border-emerald-500"
+                            />
+                            <span>₺</span>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            onClick={() => handlePayment('Nakit')}
+                            className="flex flex-col items-center justify-center gap-1 bg-emerald-500 text-white p-3 rounded-xl hover:scale-105 active:scale-95 transition-all">
+                            <Banknote size={20} />
+                            <span className="text-[9px] font-black uppercase">Nakit</span>
+                          </button>
+                          <button
+                            onClick={() => handlePayment('Kredi Kartı')}
+                            className="flex flex-col items-center justify-center gap-1 bg-blue-500 text-white p-3 rounded-xl hover:scale-105 active:scale-95 transition-all">
+                            <CreditCard size={20} />
+                            <span className="text-[9px] font-black uppercase">Kart</span>
+                          </button>
+                          <button
+                            onClick={() => window.print()}
+                            className="flex flex-col items-center justify-center gap-1 bg-slate-500 text-white p-3 rounded-xl hover:scale-105 active:scale-95 transition-all">
+                            <Printer size={20} />
+                            <span className="text-[9px] font-black uppercase">Yazdır</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  />
+                ))}
+              </div>
+
+
+            </div>
+          )}
+
+          {(activePage === 'bar' || activePage === 'cafe') && (
+            <div>
+              <div className="flex justify-between items-center mb-10">
+                <div>
+                  <h2 className="text-4xl font-black italic uppercase tracking-tighter bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                    {activePage === 'bar' ? '🍹 Bar Menüsü' : '🍽️ Mutfak Menüsü'}
+                  </h2>
+                  {selectedTable ? (
+                    <p className="text-slate-400 text-sm mt-2 flex items-center gap-2">
+                      <span className="w-2 h-2 bg-cyan-500 rounded-full animate-pulse"></span>
+                      Aktif masa: <strong className="text-cyan-600">{selectedTable.name}</strong>
+                    </p>
+                  ) : (
+                    <p className="text-slate-400 text-sm mt-2 flex items-center gap-2">
+                      <span className="w-2 h-2 bg-slate-300 rounded-full"></span>
+                      Masa seçili değil (Menü Görüntüleme)
+                    </p>
+                  )}
+                </div>
+                {!selectedTable && (
+                  <button
+                    onClick={() => {
+                      // Find or create 'Ayakta' table logic could go here, 
+                      // for now redirect to tables to force selection, 
+                      // or show a notification that they need to select a table to order.
+                      setActivePage('tables');
+                      showNotification("Sipariş için lütfen masa seçin", "warning");
+                    }}
+                    className="bg-slate-100 text-slate-600 px-6 py-3 rounded-xl font-black uppercase text-xs hover:bg-slate-200 transition-colors">
+                    Masa Seç
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-8">
+                {inventory
+                  .filter(item => item.category === activePage)
+                  .map(item => (
+                    <LongPressMenuItem
+                      key={item.id}
+                      item={item}
+                      onSelect={(item) => {
+                        if (!selectedTable) {
+                          showNotification("Sipariş vermek için önce masa seçmelisiniz!", "warning");
+                          // Optional: vibrate or play sound
+                          vibrate(50);
+                          return;
+                        }
+                        setSelectedItem(item);
+                        setQty(1);
+                        setIsOrderModalOpen(true);
+                        playSound('click');
+                        vibrate(30);
+                      }}
+                      onQuickAdd={(item) => {
+                        if (!selectedTable) {
+                          showNotification("Sipariş vermek için önce masa seçmelisiniz!", "warning");
+                          vibrate(50);
+                          return;
+                        }
+                        handleQuickAdd(item);
+                      }}
+                    />
+                  ))}
+              </div>
+            </div>
+          )
+          }
+
+          {
+            activePage === 'users' && isAdmin && (
+              <div>
+                <div className="flex justify-between items-center mb-10">
+                  <div>
+                    <h2 className="text-4xl font-black italic uppercase tracking-tighter bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                      👥 Personel Yönetimi
+                    </h2>
+                    <p className="text-slate-400 text-sm mt-2">{users.length} kayıtlı kullanıcı</p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setIsStaffModalOpen(true);
+                      playSound('click');
+                    }}
+                    className="bg-gradient-to-r from-cyan-600 to-cyan-500 text-white px-8 py-4 rounded-2xl font-black uppercase text-xs flex items-center gap-2 shadow-xl hover:scale-105 hover:shadow-2xl transition-all duration-300 active:scale-95">
+                    <UserPlus size={20} /> Yeni Personel Ekle
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {users.map(user => (
+                    <StaffCard
+                      key={user.id}
+                      user={user}
+                      onEdit={handleEditStaff}
+                      onDelete={handleDeleteStaff}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          }
+
+          {
+            activePage === 'inventory' && isAdmin && (
+              <div>
+                <div className="flex justify-between items-center mb-10">
+                  <div>
+                    <h2 className="text-4xl font-black italic uppercase tracking-tighter bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                      📦 Stok & Fiyat Yönetimi
+                    </h2>
+                    <p className="text-slate-400 text-sm mt-2">{inventory.length} ürün</p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setIsInventoryModalOpen(true);
+                      playSound('click');
+                    }}
+                    className="bg-gradient-to-r from-cyan-600 to-cyan-500 text-white px-8 py-4 rounded-2xl font-black uppercase text-xs flex items-center gap-2 shadow-xl hover:scale-105 hover:shadow-2xl transition-all duration-300 active:scale-95">
+                    <PlusCircle size={20} /> Yeni Ürün Ekle
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {inventory.map(item => (
+                    <InventoryCard
+                      key={item.id}
+                      item={item}
+                      onEdit={handleEditInventory}
+                      onDelete={handleDeleteInventory}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          }
+
+          {
+            activePage === 'reports' && isAdmin && (
+              <div className="space-y-12">
+                <div className="flex justify-between items-center">
+                  <h2 className="text-4xl font-black italic uppercase tracking-tighter bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                    📊 Vardiya Raporları
+                  </h2>
+                  {activeShift && (
+                    <div className="flex items-center gap-2 px-4 py-2 bg-emerald-100 text-emerald-600 rounded-full text-xs font-black animate-pulse">
+                      <span className="w-2 h-2 bg-emerald-600 rounded-full"></span>
+                      AKTİF VARDİYA AÇIK
+                    </div>
+                  )}
+                </div>
+
+                {shiftReport ? (
+                  <div className="space-y-6 animate-fadeIn">
+                    <button
+                      onClick={() => setShiftReport(null)}
+                      className="flex items-center gap-2 text-slate-400 hover:text-slate-900 transition-colors uppercase text-xs font-black mb-4">
+                      ← Rapor Listesine Dön
+                    </button>
+                    <div className="bg-white p-12 rounded-[3rem] shadow-2xl border-4 border-purple-100">
+                      <div className="grid grid-cols-2 gap-8 mb-12">
+                        <div className="p-8 bg-gradient-to-br from-cyan-50 to-blue-50 rounded-[2rem]">
+                          <p className="text-xs uppercase text-slate-500 font-bold mb-2">Başlangıç</p>
+                          <p className="text-2xl font-black text-cyan-600">{shiftReport.startTime}</p>
+                        </div>
+                        <div className="p-8 bg-gradient-to-br from-rose-50 to-orange-50 rounded-[2rem]">
+                          <p className="text-xs uppercase text-slate-500 font-bold mb-2">Bitiş</p>
+                          <p className="text-2xl font-black text-rose-600">{shiftReport.endTime}</p>
+                        </div>
+                      </div>
+
+                      <div className="p-12 bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-[2rem] text-white text-center mb-12 relative overflow-hidden">
+                        <div className="relative z-10">
+                          <p className="text-sm uppercase tracking-wider opacity-75 mb-4 font-bold border-b border-emerald-400/50 pb-4 mx-auto w-1/3">Vardiya Z-Raporu</p>
+                          <p className="text-7xl font-black italic mb-6">{shiftReport.totalRev.toFixed(2)} ₺</p>
+
+                          {(shiftReport.cashTotal !== undefined) && (
+                            <div className="grid grid-cols-2 gap-4 max-w-lg mx-auto mt-8 bg-black/10 p-4 rounded-xl backdrop-blur-sm">
+                              <div className="text-right border-r border-white/20 pr-4">
+                                <p className="text-[10px] uppercase opacity-70 mb-1">Nakit</p>
+                                <p className="text-2xl font-black">{shiftReport.cashTotal.toFixed(2)} ₺</p>
+                              </div>
+                              <div className="text-left pl-4">
+                                <p className="text-[10px] uppercase opacity-70 mb-1">Kredi Kartı</p>
+                                <p className="text-2xl font-black">{shiftReport.cardTotal.toFixed(2)} ₺</p>
+                              </div>
+                            </div>
+                          )}
+                          {shiftReport.paymentCount !== undefined && (
+                            <p className="text-[10px] mt-4 opacity-50">Toplam {shiftReport.paymentCount} işlem</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-4">
+                        {(shiftReport.items || []).map((item, idx) => (
+                          <div key={idx} className={`flex items-center justify-between p-6 rounded-[1.5rem] transition-colors ${item.sold > 0 ? 'bg-emerald-50' : 'bg-slate-50'}`}>
+                            <div className="flex-1">
+                              <h4 className="font-black text-lg text-slate-900">{item.name}</h4>
+                              <div className="flex gap-4 mt-1">
+                                <span className="text-[10px] text-slate-500 uppercase">GİRİŞ: <strong className="text-blue-600">{item.start}</strong></span>
+                                <span className="text-[10px] text-slate-500 uppercase">ÇIKIŞ: <strong className="text-orange-600">{item.current}</strong></span>
+                                {item.sold > 0 && <span className="text-[10px] text-emerald-600 font-black uppercase">SATIŞ: {item.sold}</span>}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <p className={`font-black text-2xl ${item.sold > 0 ? 'text-emerald-600' : 'text-slate-300'}`}>{item.sold} adet</p>
+                              <p className="text-sm text-slate-500">+{item.revenue.toFixed(2)} ₺</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                    <div className="bg-white rounded-[3rem] shadow-xl overflow-hidden border-4 border-slate-100">
+                      <div className="p-8 bg-slate-900 text-white font-black uppercase italic tracking-widest text-sm">
+                        Son Vardiyalar
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {shifts.length === 0 ? (
+                          <div className="p-20 text-center text-slate-300 font-black uppercase tracking-widest">
+                            Henüz kayıt yok
+                          </div>
+                        ) : (
+                          shifts.map(shift => (
+                            <div
+                              key={shift.id}
+                              onClick={async () => {
+                                if (!shift.end_time) {
+                                  showNotification("Bu vardiya henüz kapanmamış!", "error");
+                                  return;
+                                }
+                                setIsLoading(true);
+                                try {
+                                  // FETCH ORDERS FOR REVENUE RE-CALCULATION (If needed) OR JUST USE TOTAL
+                                  // FETCH PAYMENTS FOR Z-REPORT
+                                  const { data: payments, error } = await supabase
+                                    .from('payments')
+                                    .select('*')
+                                    .gte('created_at', shift.start_time)
+                                    .lte('created_at', shift.end_time);
+
+                                  if (error) throw error;
+
+                                  const cashTotal = payments.filter(p => p.payment_type === 'Nakit').reduce((sum, p) => sum + p.amount, 0);
+                                  const cardTotal = payments.filter(p => p.payment_type === 'Kredi Kartı').reduce((sum, p) => sum + p.amount, 0);
+
+                                  const reportItems = (shift.start_inventory || []).map(si => {
+                                    const ei = shift.end_inventory?.find(e => e.id === si.id);
+                                    const sold = si.stock - (ei?.stock || 0); // This is fallback, technically we should use order aggregation if we stored it
+                                    // For now relying on what we stored or recalculating from orders would be better but expensive here.
+                                    // Let's use the stored inventory snapshot for item details, 
+                                    // BUT ideally we should have stored the 'sold' counts in shift metadata.
+                                    // Current logic is fine for basic display.
+                                    return {
+                                      name: si.name,
+                                      start: si.stock,
+                                      current: ei?.stock || 0,
+                                      sold: sold,
+                                      revenue: sold * si.price
+                                    };
+                                  });
+
+                                  setShiftReport({
+                                    items: reportItems,
+                                    startTime: new Date(shift.start_time).toLocaleString('tr-TR'),
+                                    endTime: new Date(shift.end_time).toLocaleString('tr-TR'),
+                                    totalRev: Number(shift.total_revenue),
+                                    cashTotal,
+                                    cardTotal,
+                                    paymentCount: payments.length
+                                  });
+                                  playSound('click');
+                                } catch (err) {
+                                  console.error("Error fetching z-report details:", err);
+                                  showNotification("Rapor detayları alınamadı", "error");
+                                } finally {
+                                  setIsLoading(false);
+                                }
+                              }}
+                              className="p-6 flex items-center justify-between hover:bg-slate-50 cursor-pointer transition-all group">
+                              <div>
+                                <div className="flex items-center gap-2 mb-1">
+                                  <span className="text-sm font-black text-slate-900">{shift.staff_name}</span>
+                                  {!shift.end_time && <span className="bg-emerald-500 w-2 h-2 rounded-full animate-pulse"></span>}
+                                </div>
+                                <p className="text-[10px] text-slate-400 font-bold uppercase">
+                                  {new Date(shift.start_time).toLocaleDateString()} | {new Date(shift.start_time).toLocaleTimeString()}
+                                  {shift.end_time ? ` - ${new Date(shift.end_time).toLocaleTimeString()}` : ' (Devam ediyor)'}
+                                </p>
+                              </div>
+                              <div className="text-right flex items-center gap-4">
+                                <div>
+                                  <p className="text-xl font-black italic text-cyan-600">{Number(shift.total_revenue).toFixed(0)} ₺</p>
+                                  <p className="text-[10px] text-slate-400 font-bold uppercase">Toplam Ciro</p>
+                                </div>
+                                <div className="p-2 bg-slate-100 rounded-xl group-hover:bg-cyan-500 group-hover:text-white transition-colors">
+                                  <Eye size={18} />
+                                </div>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-white rounded-[3rem] p-8 lg:p-12 shadow-2xl overflow-hidden relative">
+                      <div className="flex items-center gap-4 mb-8">
+                        <div className="p-3 bg-cyan-100 text-cyan-600 rounded-2xl">
+                          <TrendingUp size={32} />
+                        </div>
+                        <div>
+                          <h3 className="text-3xl font-black italic uppercase">Ciro Grafiği</h3>
+                          <p className="text-slate-400 text-sm">Son 20 Vardiya</p>
+                        </div>
+                      </div>
+
+                      <div className="h-[300px] w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart
+                            data={shifts.slice().reverse().map(s => ({
+                              name: new Date(s.start_time).toLocaleDateString('tr-TR', { day: '2-digit', month: 'short' }),
+                              ciro: Number(s.total_revenue)
+                            }))}
+                            margin={{ top: 10, right: 0, left: -20, bottom: 0 }}
+                          >
+                            <defs>
+                              <linearGradient id="colorCiro" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.8} />
+                                <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                            <XAxis
+                              dataKey="name"
+                              axisLine={false}
+                              tickLine={false}
+                              tick={{ fontSize: 10, fill: '#94a3b8' }}
+                              dy={10}
+                            />
+                            <YAxis
+                              axisLine={false}
+                              tickLine={false}
+                              tick={{ fontSize: 10, fill: '#94a3b8' }}
+                            />
+                            <Tooltip
+                              contentStyle={{ borderRadius: '1rem', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="ciro"
+                              stroke="#06b6d4"
+                              strokeWidth={3}
+                              fillOpacity={1}
+                              fill="url(#colorCiro)"
+                              animationDuration={1500}
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-8 mt-8 pt-8 border-t border-slate-100">
+                        <div>
+                          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Toplam Hasılat</p>
+                          <p className="text-4xl font-black italic text-slate-900">{shifts.reduce((s, sh) => s + Number(sh.total_revenue), 0).toFixed(0)} ₺</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">En Yüksek</p>
+                          <p className="text-4xl font-black italic text-cyan-600">{Math.max(...shifts.map(s => Number(s.total_revenue)), 0).toFixed(0)} ₺</p>
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+                )}
+              </div>
+            )
+          }
+        </PullToRefresh>
+      </main>
+
+      <LiveStockMonitor activeShift={activeShift} inventory={inventory} />
+
+      {
+        isOrderModalOpen && selectedItem && (
+          <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-8">
+            <div className="bg-white rounded-[3rem] p-12 max-w-2xl w-full shadow-2xl transform animate-scaleIn border-4 border-cyan-100">
+              <div className="flex items-center justify-between mb-8">
+                <h3 className="text-3xl font-black italic uppercase bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                  Sipariş Detayı
+                </h3>
+                <button
+                  onClick={() => {
+                    setIsOrderModalOpen(false);
+                    setQty(1);
+                    setSelectedItem(null);
+                    playSound('click');
+                  }}
+                  className="p-3 bg-rose-100 text-rose-600 rounded-2xl hover:bg-rose-200 transition-colors">
+                  <X size={24} />
+                </button>
+              </div>
+
+              <div className="bg-gradient-to-br from-slate-50 to-cyan-50 p-8 rounded-[2rem] mb-8">
+                <h4 className="text-2xl font-black text-slate-900 mb-2">{selectedItem.name}</h4>
+                <p className="text-4xl font-black italic text-cyan-600">{selectedItem.price} ₺</p>
+                <p className="text-sm text-slate-500 mt-2">Stok: {selectedItem.stock} adet</p>
+              </div>
+
+              <DraggableQuantityControl
+                value={qty}
+                onChange={setQty}
+                max={selectedItem.stock}
+                min={1}
+              />
+
+              <div className="flex items-center justify-between mt-8 p-6 bg-slate-100 rounded-[2rem]">
+                <span className="text-xl font-black text-slate-600 uppercase">Toplam:</span>
+                <span className="text-4xl font-black italic text-cyan-600">{(selectedItem.price * qty).toFixed(2)} ₺</span>
+              </div>
+
+              <button
+                onClick={addOrder}
+                disabled={isLoading}
+                className="w-full mt-8 bg-gradient-to-r from-emerald-600 to-emerald-500 text-white py-8 rounded-2xl font-black uppercase text-xl shadow-xl hover:scale-105 hover:shadow-2xl transition-all duration-300 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-3">
+                <CheckCircle2 size={32} /> Siparişi Onayla
+              </button>
+            </div>
+          </div>
+        )
+      }
+
+
+
+      {/* Hidden print receipt - always rendered for printing */}
+      {
+        selectedTable && (
+          <PrintReceipt table={selectedTable} orders={recentOrders} payments={recentPayments} />
+        )
+      }
+
+      {
+        isStaffModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-8">
+            <div className="bg-white rounded-[3rem] p-12 max-w-2xl w-full shadow-2xl transform animate-scaleIn border-4 border-purple-100">
+              <div className="flex items-center justify-between mb-8">
+                <h3 className="text-3xl font-black italic uppercase bg-gradient-to-r from-slate-900 to-purple-600 bg-clip-text text-transparent">
+                  {editingStaff ? 'Personel Düzenle' : 'Yeni Personel'}
+                </h3>
+                <button
+                  onClick={() => {
+                    setIsStaffModalOpen(false);
+                    setEditingStaff(null);
+                    setStaffForm({ name: '', pin: '', role: 'staff' });
+                    playSound('click');
+                  }}
+                  className="p-3 bg-rose-100 text-rose-600 rounded-2xl hover:bg-rose-200 transition-colors">
+                  <X size={24} />
+                </button>
+              </div>
+
+              <div className="space-y-6">
+                <div>
+                  <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">İsim</label>
+                  <input
+                    type="text"
+                    value={staffForm.name}
+                    onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })}
+                    className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-purple-500 transition-all"
+                    placeholder="Personel adı"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">PIN (4 Hane)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    value={staffForm.pin}
+                    onChange={(e) => setStaffForm({ ...staffForm, pin: e.target.value.replace(/\D/g, '') })}
+                    className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-purple-500 transition-all text-center tracking-[0.5em]"
+                    placeholder="••••"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">Rol</label>
+                  <select
+                    value={staffForm.role}
+                    onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value })}
+                    className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-purple-500 transition-all">
+                    <option value="staff">👤 Personel</option>
+                    <option value="admin">👑 Admin</option>
+                  </select>
+                </div>
+
+                <button
+                  onClick={handleSaveStaff}
+                  disabled={isLoading}
+                  className="w-full bg-gradient-to-r from-purple-600 to-purple-500 text-white py-6 rounded-2xl font-black uppercase text-lg shadow-xl hover:scale-105 transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-3">
+                  <Save size={24} /> {editingStaff ? 'Güncelle' : 'Kaydet'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      }
+
+      {
+        isInventoryModalOpen && (
+          <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-8">
+            <div className="bg-white rounded-[3rem] p-12 max-w-2xl w-full shadow-2xl transform animate-scaleIn border-4 border-cyan-100">
+              <div className="flex items-center justify-between mb-8">
+                <h3 className="text-3xl font-black italic uppercase bg-gradient-to-r from-slate-900 to-cyan-600 bg-clip-text text-transparent">
+                  {editingInventory ? 'Ürün Düzenle' : 'Yeni Ürün'}
+                </h3>
+                <button
+                  onClick={() => {
+                    setIsInventoryModalOpen(false);
+                    setEditingInventory(null);
+                    setInventoryForm({ name: '', price: '', stock: '', category: 'bar' });
+                    playSound('click');
+                  }}
+                  className="p-3 bg-rose-100 text-rose-600 rounded-2xl hover:bg-rose-200 transition-colors">
+                  <X size={24} />
+                </button>
+              </div>
+
+              <div className="space-y-6">
+                <div>
+                  <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">Ürün Adı</label>
+                  <input
+                    type="text"
+                    value={inventoryForm.name}
+                    onChange={(e) => setInventoryForm({ ...inventoryForm, name: e.target.value })}
+                    className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-cyan-500 transition-all"
+                    placeholder="Ürün adı"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">Kategori</label>
+                  <select
+                    value={inventoryForm.category}
+                    onChange={(e) => setInventoryForm({ ...inventoryForm, category: e.target.value })}
+                    className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-cyan-500 transition-all">
+                    <option value="bar">🍹 Bar</option>
+                    <option value="cafe">🍽️ Mutfak</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-6">
+                  <div>
+                    <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">Fiyat (₺)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={inventoryForm.price}
+                      onChange={(e) => setInventoryForm({ ...inventoryForm, price: e.target.value })}
+                      className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-cyan-500 transition-all"
+                      placeholder="0.00"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-bold text-slate-600 mb-2 uppercase">Stok</label>
+                    <input
+                      type="number"
+                      value={inventoryForm.stock}
+                      onChange={(e) => setInventoryForm({ ...inventoryForm, stock: e.target.value })}
+                      className="w-full p-5 bg-slate-100 rounded-2xl font-bold text-lg outline-none border-4 border-transparent focus:border-cyan-500 transition-all"
+                      placeholder="0"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  onClick={handleSaveInventory}
+                  disabled={isLoading}
+                  className="w-full bg-gradient-to-r from-cyan-600 to-cyan-500 text-white py-6 rounded-2xl font-black uppercase text-lg shadow-xl hover:scale-105 transition-all active:scale-95 disabled:opacity-50 flex items-center justify-center gap-3">
+                  <Save size={24} /> {editingInventory ? 'Güncelle' : 'Kaydet'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      }
+
+      <audio ref={audioRef} />
+    </div >
+  );
+}
+
